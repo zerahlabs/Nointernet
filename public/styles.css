@@ -604,3 +604,25 @@ dialog::backdrop{background:rgba(12,11,9,.52);backdrop-filter:blur(5px);-webkit-
 @media (prefers-reduced-motion:reduce){
   *{animation-duration:.01ms !important;transition-duration:.01ms !important}
 }
+
+/* Full-screen Private PIN Lock Screen */
+.lock-screen{
+  position:fixed;inset:0;z-index:50;display:grid;place-items:center;padding:24px;
+  background:radial-gradient(circle at 50% 25%,color-mix(in srgb,var(--accent-soft) 55%,var(--bg)),var(--bg) 68%);
+  backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
+}
+.lock-screen[hidden]{display:none}
+.lock-card{
+  width:min(100%,360px);padding:32px 26px;border-radius:22px;
+  background:var(--card);border:1px solid var(--line-strong);box-shadow:var(--shadow-lg);
+  display:flex;flex-direction:column;align-items:center;gap:12px;text-align:center;
+}
+.lock-title{margin:4px 0 0;font-family:var(--font-serif);font-size:1.45rem;font-weight:700;letter-spacing:-.02em}
+.lock-sub{margin:0 0 6px;font-size:.88rem;color:var(--muted)}
+.lock-card input{
+  width:100%;min-height:50px;padding:10px 14px;border-radius:12px;
+  border:1px solid var(--line-strong);background:var(--bg);
+  text-align:center;font-size:1.4rem;letter-spacing:.35em;font-variant-numeric:tabular-nums;
+}
+.lock-card input:focus{outline:none;border-color:var(--accent)}
+.lock-btn{width:100%;min-height:46px;font-size:.95rem}

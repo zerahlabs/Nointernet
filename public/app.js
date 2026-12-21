@@ -255,9 +255,25 @@
     try {
       const headers = {};
       if (conditional && state.etag) headers["if-none-match"] = state.etag;
+      const tok = dropKey();
+      if (tok) headers.authorization = "Bearer " + tok;
       const res = await fetch("/api/feed", { cache: "no-cache", headers });
+      if (res.status === 401) {
+        try { localStorage.removeItem(KEY_KEY); } catch { /* ignore */ }
+        state.loaded = true;
+        const skel = $("skeletons");
+        if (skel) skel.hidden = true;
+        const ls = $("lock-screen");
+        if (ls) {
+          ls.hidden = false;
+          const pinInput = ls.querySelector("input[name=pin]");
+          if (pinInput) setTimeout(() => pinInput.focus(), 60);
+        }
+        return false;
+      }
       if (res.status === 304) return false;
       if (!res.ok) throw new Error("HTTP " + res.status);
+      if ($("lock-screen")) $("lock-screen").hidden = true;
       if (res.headers && typeof res.headers.get === "function") {
         state.etag = res.headers.get("etag") || state.etag;
       }
@@ -974,12 +990,36 @@
     toast("Backup downloaded");
   }
 
-  function saveKey(ev) {
+  async function loginWithPin(pin) {
+    const res = await fetch("/api/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ pin }),
+    });
+    const data = await res.json().catch(() => ({}));
+    return { res, data };
+  }
+
+  async function saveKey(ev) {
     ev.preventDefault();
     const key = String(new FormData($("key-form")).get("key") || "").trim();
+    const msg = $("key-msg");
     if (!key) return;
-    try { localStorage.setItem(KEY_KEY, key); } catch {
-      $("key-msg").textContent = "This browser blocked local storage.";
+    msg.textContent = "";
+    let toStore = key;
+    try {
+      const { res, data } = await loginWithPin(key);
+      if (res.ok && data.token) {
+        toStore = data.token;
+      } else if (res.status === 401 || res.status === 429) {
+        msg.textContent = data.error || "Invalid PIN.";
+        return;
+      }
+    } catch {
+      /* Offline/legacy fallback: store raw key */
+    }
+    try { localStorage.setItem(KEY_KEY, toStore); } catch {
+      msg.textContent = "This browser blocked local storage.";
       return;
     }
     $("key-dialog").close();
@@ -987,6 +1027,52 @@
     state.pendingAction = null;
     if (next) next();
     else openDrop("drop");
+  }
+
+  async function submitLock(ev) {
+    ev.preventDefault();
+    const form = $("lock-form");
+    const btn = $("lock-submit");
+    const msg = $("lock-msg");
+    const pin = String(new FormData(form).get("pin") || "").trim();
+    if (!pin) return;
+    msg.textContent = "";
+    btn.disabled = true;
+    try {
+      const { res, data } = await loginWithPin(pin);
+      if (!res.ok || !data.token) {
+        msg.textContent = data.error || "Wrong PIN.";
+        form.elements.pin.value = "";
+        form.elements.pin.focus();
+        return;
+      }
+      try { localStorage.setItem(KEY_KEY, data.token); } catch { /* ignore */ }
+      form.reset();
+      $("lock-screen").hidden = true;
+      state.etag = null;
+      await load();
+      toast("Unlocked");
+    } catch {
+      msg.textContent = "Offline. Try again when connected.";
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function signOut() {
+    try { localStorage.removeItem(KEY_KEY); } catch { /* ignore */ }
+    if ("caches" in window) {
+      try {
+        const keys = await caches.keys();
+        await Promise.all(keys.filter((k) => k.endsWith("-feed")).map((k) => caches.delete(k)));
+      } catch { /* ignore */ }
+    }
+    state.items = [];
+    state.etag = null;
+    $("prefs-dialog").close();
+    render();
+    toast("Signed out");
+    await load();
   }
 
   // ---------- controls & icons ----------
@@ -1123,13 +1209,7 @@
       input.placeholder = ph;
     });
     $("export-btn").addEventListener("click", exportJson);
-    $("reset-key-btn").addEventListener("click", () => {
-      try { localStorage.removeItem(KEY_KEY); } catch { /* ignore */ }
-      $("prefs-dialog").close();
-      state.pendingAction = null;
-      $("key-msg").textContent = "";
-      $("key-dialog").showModal();
-    });
+    $("reset-key-btn").addEventListener("click", signOut);
 
     for (const mode of ["stream", "grid", "compact"]) {
       const b = $(`layout-${mode}`);
@@ -1182,6 +1262,7 @@
       state.pendingAction = null;
       $("key-dialog").close();
     });
+    if ($("lock-form")) $("lock-form").addEventListener("submit", submitLock);
 
     window.addEventListener("keydown", onKeydown);
 

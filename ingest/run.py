@@ -51,8 +51,11 @@ def normalize_base(url: str) -> str:
     return base
 
 
-def fetch_live(base: str) -> dict[str, Any]:
-    resp = requests.get(f"{base}/api/feed", headers={"Accept": "application/json"}, timeout=TIMEOUT)
+def fetch_live(base: str, secret: str = "") -> dict[str, Any]:
+    headers = {"Accept": "application/json"}
+    if secret:
+        headers["Authorization"] = f"Bearer {secret}"
+    resp = requests.get(f"{base}/api/feed", headers=headers, timeout=TIMEOUT)
     resp.raise_for_status()
     data = resp.json()
     if not isinstance(data, dict) or not isinstance(data.get("items"), list):
@@ -143,7 +146,7 @@ def main() -> int:
     started = now_iso()
 
     try:
-        live = fetch_live(base)
+        live = fetch_live(base, secret)
     except (requests.RequestException, ValueError, RuntimeError) as exc:
         log.error("cannot read live feed (%s); aborting so nothing is overwritten", exc.__class__.__name__)
         return 1
@@ -256,7 +259,7 @@ def main() -> int:
 
     # Re-read right before writing so edits/saves/deletions made during this run survive.
     try:
-        fresh = fetch_live(base)
+        fresh = fetch_live(base, secret)
         fresh_deleted = fresh.get("metadata", {}).get("deleted", [])
         if isinstance(fresh_deleted, list):
             for did in fresh_deleted:

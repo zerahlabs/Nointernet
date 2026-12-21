@@ -3,22 +3,28 @@
  *
  * Static PWA files are served by Workers Static Assets (env.ASSETS).
  * This Worker only handles /api/* routes:
- *   GET    /api/feed       public, cached, ETag-aware curated feed read from KV
- *   POST   /api/sync       Bearer SYNC_SECRET — ingest pipeline pushes validated feed
- *   POST   /api/drop       Bearer DROP_SECRET — instant 1-tap manual link save
- *   POST   /api/post       Bearer DROP_SECRET — create a text, photo, video or link post
- *   POST   /api/refresh    Bearer DROP_SECRET — delta-only zero-token RSS/News/YouTube refresh
- *   PATCH  /api/item/:id   Bearer DROP_SECRET — edit any item in the feed
- *   DELETE /api/item/:id   Bearer DROP_SECRET — delete an item (stays hidden on sync)
- *   GET    /api/prefs      public read of personal brand, sources, keywords
- *   PUT    /api/prefs      Bearer DROP_SECRET — update personal brand, sources, keywords
+ *   GET    /api/auth/status  reports whether PIN/JWT auth is enabled and session valid
+ *   POST   /api/login        { pin } -> HS256 JWT (30d, 5-attempt/15m brute-force lockout)
+ *   GET    /api/feed         ETag-aware curated feed (requires JWT/secret when APP_PIN is set)
+ *   POST   /api/sync         Bearer SYNC_SECRET — ingest pipeline pushes validated feed
+ *   POST   /api/drop         Bearer JWT/DROP_SECRET — instant 1-tap manual link save
+ *   POST   /api/post         Bearer JWT/DROP_SECRET — create a text, photo, video or link post
+ *   POST   /api/refresh      Bearer JWT/DROP_SECRET — delta-only zero-token RSS/News/YouTube refresh
+ *   PATCH  /api/item/:id     Bearer JWT/DROP_SECRET — edit any item in the feed
+ *   DELETE /api/item/:id     Bearer JWT/DROP_SECRET — delete an item (stays hidden on sync)
+ *   GET    /api/prefs        read personal brand, sources, keywords (JWT/secret when APP_PIN set)
+ *   PUT    /api/prefs        Bearer JWT/DROP_SECRET — update personal brand, sources, keywords
  *
  * All heavy work (RSS parsing, Groq calls) happens in Python (GitHub Actions or local).
  */
 
 const FEED_KEY = "feed";
 const PREFS_KEY = "prefs";
+const AUTH_LOCK_KEY = "auth_lock";
 const SCHEMA = 2;
+const JWT_TTL_S = 30 * 24 * 60 * 60; // 30 days
+const MAX_LOGIN_FAILS = 5;
+const LOGIN_LOCK_MS = 15 * 60 * 1000; // 15 minutes
 const MAX_ITEMS = 60;
 const MAX_SEEN = 1500;
 const MAX_DELETED = 500;
@@ -421,11 +427,149 @@ function authorized(request, secret) {
   return token && safeEqual(token, secret) ? "ok" : "denied";
 }
 
-function checkDropAuth(request, env) {
-  const auth = authorized(request, env.DROP_SECRET);
-  if (auth === "missing") return json({ error: "DROP_SECRET is not configured" }, 500);
-  if (auth !== "ok") return json({ error: "Unauthorized" }, 401);
-  return null;
+// ---------- HS256 JWT auth (Web Crypto, zero dependencies) ----------
+
+function b64urlEncode(bytes) {
+  let bin = "";
+  const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  for (let i = 0; i < arr.length; i++) bin += String.fromCharCode(arr[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function b64urlDecode(str) {
+  const norm = String(str || "").replace(/-/g, "+").replace(/_/g, "/");
+  const pad = norm + "=".repeat((4 - (norm.length % 4)) % 4);
+  const bin = atob(pad);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function hmacKey(secret) {
+  return crypto.subtle.importKey(
+    "raw",
+    encoder.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+}
+
+async function signJwt(env) {
+  const secret = env.JWT_SECRET;
+  if (!secret) throw new Error("JWT_SECRET is not configured");
+  const nowS = Math.floor(Date.now() / 1000);
+  const exp = nowS + JWT_TTL_S;
+  const header = b64urlEncode(encoder.encode(JSON.stringify({ alg: "HS256", typ: "JWT" })));
+  const payload = b64urlEncode(encoder.encode(JSON.stringify({
+    sub: "owner",
+    iat: nowS,
+    exp,
+    jti: crypto.randomUUID(),
+  })));
+  const data = `${header}.${payload}`;
+  const key = await hmacKey(secret);
+  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(data)));
+  return { token: `${data}.${b64urlEncode(sig)}`, expires_at: new Date(exp * 1000).toISOString() };
+}
+
+async function verifyJwtToken(token, env) {
+  if (!env.JWT_SECRET || !token) return false;
+  const parts = token.split(".");
+  if (parts.length !== 3) return false;
+  try {
+    const [h, p, s] = parts;
+    const key = await hmacKey(env.JWT_SECRET);
+    const expected = b64urlEncode(new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(`${h}.${p}`))));
+    if (!safeEqual(s, expected)) return false;
+    const header = JSON.parse(new TextDecoder().decode(b64urlDecode(h)));
+    if (header.alg !== "HS256") return false;
+    const payload = JSON.parse(new TextDecoder().decode(b64urlDecode(p)));
+    const nowS = Math.floor(Date.now() / 1000);
+    if (payload.sub !== "owner" || typeof payload.exp !== "number" || payload.exp <= nowS) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function checkWriteAuth(request, env) {
+  const token = bearerToken(request);
+  if (!token) {
+    if (!env.DROP_SECRET && !env.JWT_SECRET) return json({ error: "Auth is not configured" }, 500);
+    return json({ error: "Unauthorized" }, 401);
+  }
+  if (env.DROP_SECRET && safeEqual(token, env.DROP_SECRET)) return null;
+  if (await verifyJwtToken(token, env)) return null;
+  return json({ error: "Unauthorized" }, 401);
+}
+
+async function checkReadAuth(request, env) {
+  if (!env.APP_PIN) return null; // Open read mode when APP_PIN is not configured.
+  const token = bearerToken(request);
+  if (!token) return json({ error: "Authentication required", auth_required: true }, 401);
+  if (env.SYNC_SECRET && safeEqual(token, env.SYNC_SECRET)) return null;
+  if (env.DROP_SECRET && safeEqual(token, env.DROP_SECRET)) return null;
+  if (await verifyJwtToken(token, env)) return null;
+  return json({ error: "Session expired or invalid", auth_required: true }, 401);
+}
+
+async function loadAuthLock(env) {
+  const raw = await env.FEED_KV.get(AUTH_LOCK_KEY);
+  if (!raw) return { fails: 0, locked_until: 0 };
+  try {
+    const p = JSON.parse(raw);
+    return { fails: Number(p.fails) || 0, locked_until: Number(p.locked_until) || 0 };
+  } catch {
+    return { fails: 0, locked_until: 0 };
+  }
+}
+
+async function handleAuthStatus(request, env) {
+  if (request.method !== "GET") return json({ error: "Method not allowed" }, 405, { allow: "GET" });
+  const required = Boolean(env.APP_PIN);
+  if (!required) return json({ required: false, authenticated: true });
+  const denied = await checkReadAuth(request, env);
+  return json({ required: true, authenticated: denied === null });
+}
+
+async function handleLogin(request, env) {
+  if (request.method !== "POST") return json({ error: "Method not allowed" }, 405, { allow: "POST" });
+  if (!env.APP_PIN || !env.JWT_SECRET) return json({ error: "PIN/JWT auth is not configured" }, 500);
+
+  const now = Date.now();
+  const lock = await loadAuthLock(env);
+  if (lock.locked_until > now) {
+    const retryAfter = Math.ceil((lock.locked_until - now) / 1000);
+    return json(
+      { error: `Too many wrong attempts. Try again in ${Math.ceil(retryAfter / 60)} min.`, retry_after_s: retryAfter },
+      429,
+      { "retry-after": String(retryAfter) },
+    );
+  }
+
+  const parsed = await readJson(request);
+  if (parsed.error) return json({ error: parsed.error }, 400);
+  const pin = String((parsed.value && parsed.value.pin) || "").trim();
+  if (!pin || !safeEqual(pin, String(env.APP_PIN).trim())) {
+    const nextFails = lock.fails + 1;
+    if (nextFails >= MAX_LOGIN_FAILS) {
+      await env.FEED_KV.put(AUTH_LOCK_KEY, JSON.stringify({ fails: 0, locked_until: now + LOGIN_LOCK_MS }));
+      return json(
+        { error: "Too many wrong attempts. Locked for 15 minutes.", retry_after_s: Math.ceil(LOGIN_LOCK_MS / 1000) },
+        429,
+        { "retry-after": String(Math.ceil(LOGIN_LOCK_MS / 1000)) },
+      );
+    }
+    await env.FEED_KV.put(AUTH_LOCK_KEY, JSON.stringify({ fails: nextFails, locked_until: 0 }));
+    return json({ error: `Wrong PIN. ${MAX_LOGIN_FAILS - nextFails} attempts left.` }, 401);
+  }
+
+  if (lock.fails > 0 || lock.locked_until > 0) {
+    await env.FEED_KV.put(AUTH_LOCK_KEY, JSON.stringify({ fails: 0, locked_until: 0 }));
+  }
+  const { token, expires_at } = await signJwt(env);
+  return json({ ok: true, token, expires_at });
 }
 
 async function readJson(request) {
@@ -470,13 +614,15 @@ async function handleFeed(request, env) {
   if (request.method !== "GET" && request.method !== "HEAD") {
     return json({ error: "Method not allowed" }, 405, { allow: "GET, HEAD" });
   }
+  const denied = await checkReadAuth(request, env);
+  if (denied) return denied;
   const [loaded, prefs] = await Promise.all([loadFeedText(env), loadPrefs(env)]);
   const feed = loaded ? loaded.feed : starterFeed();
   const payload = { ...feed, prefs };
   const etag = `"${feed.updated_at}-${feed.items.length}-${prefs.updated_at}"`;
   const headers = {
     "content-type": JSON_TYPE,
-    "cache-control": "public, max-age=60",
+    "cache-control": env.APP_PIN ? "private, max-age=0, must-revalidate" : "public, max-age=60",
     etag,
   };
   if (request.headers.get("if-none-match") === etag) {
@@ -537,7 +683,7 @@ async function handleSync(request, env) {
 
 async function handleDrop(request, env) {
   if (request.method !== "POST") return json({ error: "Method not allowed" }, 405, { allow: "POST" });
-  const denied = checkDropAuth(request, env);
+  const denied = await checkWriteAuth(request, env);
   if (denied) return denied;
 
   const parsed = await readJson(request);
@@ -610,7 +756,7 @@ async function handleDrop(request, env) {
 
 async function handlePost(request, env) {
   if (request.method !== "POST") return json({ error: "Method not allowed" }, 405, { allow: "POST" });
-  const denied = checkDropAuth(request, env);
+  const denied = await checkWriteAuth(request, env);
   if (denied) return denied;
 
   const parsed = await readJson(request);
@@ -670,7 +816,7 @@ async function handleItem(request, env, id) {
   if (!["PATCH", "POST", "DELETE"].includes(request.method)) {
     return json({ error: "Method not allowed" }, 405, { allow: "PATCH, POST, DELETE" });
   }
-  const denied = checkDropAuth(request, env);
+  const denied = await checkWriteAuth(request, env);
   if (denied) return denied;
 
   const loaded = await loadFeedText(env);
@@ -796,16 +942,18 @@ async function handleItem(request, env, id) {
 
 async function handlePrefs(request, env) {
   if (request.method === "GET" || request.method === "HEAD") {
+    const readDenied = await checkReadAuth(request, env);
+    if (readDenied) return readDenied;
     const prefs = await loadPrefs(env);
     return new Response(request.method === "HEAD" ? null : JSON.stringify(prefs), {
       status: 200,
-      headers: { "content-type": JSON_TYPE, "cache-control": "public, max-age=30" },
+      headers: { "content-type": JSON_TYPE, "cache-control": env.APP_PIN ? "private, max-age=0" : "public, max-age=30" },
     });
   }
   if (request.method !== "PUT" && request.method !== "POST") {
     return json({ error: "Method not allowed" }, 405, { allow: "GET, HEAD, PUT, POST" });
   }
-  const denied = checkDropAuth(request, env);
+  const denied = await checkWriteAuth(request, env);
   if (denied) return denied;
 
   const parsed = await readJson(request);
@@ -906,7 +1054,7 @@ function matchesMute(item, mutes) {
 
 async function handleRefresh(request, env) {
   if (request.method !== "POST") return json({ error: "Method not allowed" }, 405, { allow: "POST" });
-  const denied = checkDropAuth(request, env);
+  const denied = await checkWriteAuth(request, env);
   if (denied) return denied;
 
   const [loaded, prefs] = await Promise.all([loadFeedText(env), loadPrefs(env)]);
@@ -1018,6 +1166,8 @@ export default {
       return env.ASSETS.fetch(request);
     }
     try {
+      if (url.pathname === "/api/auth/status") return await handleAuthStatus(request, env);
+      if (url.pathname === "/api/login") return await handleLogin(request, env);
       if (url.pathname === "/api/feed") return await handleFeed(request, env);
       if (url.pathname === "/api/sync") return await handleSync(request, env);
       if (url.pathname === "/api/drop") return await handleDrop(request, env);

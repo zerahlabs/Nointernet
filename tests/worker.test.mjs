@@ -307,3 +307,44 @@ test("refresh enforces auth, pulls only unseen RSS items with zero tokens, and t
     globalThis.fetch = origFetch;
   }
 });
+
+test("JWT login issues HS256 token, gates private feed, rejects tampered tokens, and locks out after 5 bad PINs", async () => {
+  const { env } = makeEnv({ APP_PIN: "4821", JWT_SECRET: "super-secret-jwt-signing-key-2026" });
+
+  // Private feed requires auth when APP_PIN is configured
+  assert.equal((await worker.fetch(req("/api/feed"), env)).status, 401);
+  // SYNC_SECRET can still read feed for ingest pipeline
+  assert.equal((await worker.fetch(req("/api/feed", { token: SYNC }), env)).status, 200);
+
+  // Wrong PIN decrements attempts
+  const bad1 = await worker.fetch(req("/api/login", { method: "POST", body: { pin: "0000" } }), env);
+  assert.equal(bad1.status, 401);
+
+  // Valid PIN returns signed 3-part HS256 JWT and clears fail counter
+  const login = await worker.fetch(req("/api/login", { method: "POST", body: { pin: "4821" } }), env);
+  assert.equal(login.status, 200);
+  const { token, expires_at } = await login.json();
+  assert.equal(token.split(".").length, 3);
+  assert.ok(Date.parse(expires_at) > Date.now());
+
+  // JWT unlocks both reading and writing
+  assert.equal((await worker.fetch(req("/api/feed", { token }), env)).status, 200);
+  const status = await (await worker.fetch(req("/api/auth/status", { token }), env)).json();
+  assert.deepEqual(status, { required: true, authenticated: true });
+  const postRes = await worker.fetch(req("/api/post", { method: "POST", token, body: { title: "JWT protected note" } }), env);
+  assert.equal(postRes.status, 200);
+
+  // Tampered JWT signature is rejected
+  const parts = token.split(".");
+  const tampered = `${parts[0]}.${parts[1]}.${parts[2].slice(0, -1)}X`;
+  assert.equal((await worker.fetch(req("/api/feed", { token: tampered }), env)).status, 401);
+
+  // 5 consecutive wrong PINs trigger 429 brute-force lockout
+  for (let i = 0; i < 4; i++) {
+    assert.equal((await worker.fetch(req("/api/login", { method: "POST", body: { pin: "1111" } }), env)).status, 401);
+  }
+  const locked = await worker.fetch(req("/api/login", { method: "POST", body: { pin: "1111" } }), env);
+  assert.equal(locked.status, 429);
+  // Even correct PIN is blocked during lockout
+  assert.equal((await worker.fetch(req("/api/login", { method: "POST", body: { pin: "4821" } }), env)).status, 429);
+});

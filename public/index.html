@@ -375,7 +375,7 @@
       </label>
       <div class="util-row">
         <button type="button" class="btn ghost small" id="export-btn">Export JSON</button>
-        <button type="button" class="btn ghost small" id="reset-key-btn">Change drop key</button>
+        <button type="button" class="btn ghost small" id="reset-key-btn">Lock / Sign out</button>
       </div>
       <p id="prefs-msg" class="msg" role="alert"></p>
       <div class="row-end">
@@ -430,18 +430,29 @@
 
 <dialog id="key-dialog" aria-labelledby="key-title">
   <form id="key-form" class="dialog-body">
-    <h2 id="key-title">Set drop key</h2>
-    <p class="muted">Stored only on this device. Needed once to create, edit, delete, or save settings. In local dev, check <code>.dev.vars</code> for <code>DROP_SECRET</code>.</p>
-    <label>DROP_SECRET
-      <input name="key" type="password" required autocomplete="off">
+    <h2 id="key-title">Unlock with PIN</h2>
+    <p class="muted">Enter your PIN to get a secure 30-day JWT session on this device.</p>
+    <label>PIN / Password
+      <input name="key" type="password" inputmode="numeric" required autocomplete="current-password" placeholder="Enter your PIN">
     </label>
     <p id="key-msg" class="msg" role="alert"></p>
     <div class="row-end">
       <button type="button" class="btn ghost" id="key-cancel">Cancel</button>
-      <button type="submit" class="btn primary">Save key</button>
+      <button type="submit" class="btn primary">Unlock</button>
     </div>
   </form>
 </dialog>
+
+<div id="lock-screen" class="lock-screen" hidden>
+  <form id="lock-form" class="lock-card">
+    <img src="/icon.svg" alt="" width="48" height="48" class="brand-mark">
+    <h1 class="lock-title">Private Feed</h1>
+    <p class="lock-sub">Enter your PIN to unlock your personal internet.</p>
+    <input name="pin" type="password" inputmode="numeric" required autocomplete="current-password" placeholder="••••" aria-label="PIN">
+    <p id="lock-msg" class="msg" role="alert"></p>
+    <button type="submit" class="btn primary lock-btn" id="lock-submit">Unlock</button>
+  </form>
+</div>
 
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 <script src="/app.js" defer></script>
