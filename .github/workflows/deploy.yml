@@ -22,33 +22,54 @@ jobs:
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       FEED_KV_NAMESPACE_ID: ${{ vars.FEED_KV_NAMESPACE_ID }}
     steps:
+      - name: Check configuration
+        id: config
+        run: |
+          missing=""
+          [ -z "$CLOUDFLARE_API_TOKEN" ] && missing="$missing CLOUDFLARE_API_TOKEN"
+          [ -z "$CLOUDFLARE_ACCOUNT_ID" ] && missing="$missing CLOUDFLARE_ACCOUNT_ID"
+          [ -z "$FEED_KV_NAMESPACE_ID" ] && missing="$missing FEED_KV_NAMESPACE_ID(variable)"
+          if [ -n "$missing" ]; then
+            echo "::notice::Skipping deploy until configured:$missing. See README, step 2-3."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/checkout@v4
+        if: steps.config.outputs.ready == 'true'
 
       - uses: actions/setup-node@v4
+        if: steps.config.outputs.ready == 'true'
         with:
           node-version: "22"
           cache: npm
 
       - name: Install
+        if: steps.config.outputs.ready == 'true'
         run: npm ci
 
       - name: Gate on the UI budget and Worker tests
+        if: steps.config.outputs.ready == 'true'
         run: |
           npm run budget
           npm run test:js
 
       - name: Bind the KV namespace
-        run: |
-          if [ -z "$FEED_KV_NAMESPACE_ID" ]; then
-            echo "::error::Set the repository variable FEED_KV_NAMESPACE_ID (Settings > Secrets and variables > Actions > Variables)."
-            exit 1
-          fi
-          sed -i "s/REPLACE_WITH_KV_NAMESPACE_ID/${FEED_KV_NAMESPACE_ID}/" wrangler.toml
+        if: steps.config.outputs.ready == 'true'
+        run: sed -i "s/REPLACE_WITH_KV_NAMESPACE_ID/${FEED_KV_NAMESPACE_ID}/" wrangler.toml
 
       - name: Deploy
+        if: steps.config.outputs.ready == 'true'
         run: npx wrangler deploy
 
       - name: Summary
+        if: always()
         run: |
-          echo "### Deployed Quiet Internet" >> "$GITHUB_STEP_SUMMARY"
-          echo "Worker and PWA are live. Secrets (SYNC_SECRET, DROP_SECRET) are kept by Cloudflare across deploys." >> "$GITHUB_STEP_SUMMARY"
+          if [ "${{ steps.config.outputs.ready }}" = "true" ]; then
+            echo "### Deployed Quiet Internet" >> "$GITHUB_STEP_SUMMARY"
+            echo "Worker and PWA are live. Worker secrets persist across deploys." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "### Deploy skipped" >> "$GITHUB_STEP_SUMMARY"
+            echo "Configure the Cloudflare secrets and the FEED_KV_NAMESPACE_ID variable, then re-run." >> "$GITHUB_STEP_SUMMARY"
+          fi
