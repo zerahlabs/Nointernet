@@ -90,6 +90,30 @@ def load_sources() -> list[dict[str, Any]]:
     return sources
 
 
+def write_step_summary(health: dict[str, dict[str, Any]], final_items: list[dict[str, Any]],
+                       last_run: dict[str, Any]) -> None:
+    """Writes a short run report to the Actions job summary page (no-op outside Actions)."""
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not path:
+        return
+    degraded = [(sid, h) for sid, h in health.items() if h["status"] == "degraded"]
+    lines = [
+        "## Quiet Internet ingest",
+        "",
+        f"- Items in feed: **{len(final_items)}** / {MAX_ITEMS}",
+        f"- Fetched: {last_run['fetched']} unique, {last_run['unseen']} unseen, "
+        f"{last_run['scored']} scored, {last_run['kept']} kept, {last_run['failed']} failed",
+        f"- Sources: {len(health) - len(degraded)} ok, {len(degraded)} degraded",
+    ]
+    if last_run.get("note"):
+        lines.append(f"- Note: {last_run['note']}")
+    if degraded:
+        lines += ["", "| Source | Reason |", "| --- | --- |"]
+        lines += [f"| {h['name']} | {h['reason']} |" for _, h in degraded]
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write("\n".join(lines) + "\n")
+
+
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     base = normalize_base(os.environ.get("WORKER_SYNC_URL", ""))
@@ -217,6 +241,7 @@ def main() -> int:
         return 1
     log.info("synced %d items (%d degraded sources)", len(final_items),
              sum(1 for h in health.values() if h["status"] == "degraded"))
+    write_step_summary(health, final_items, payload["metadata"]["last_run"])
     return 0
 
 

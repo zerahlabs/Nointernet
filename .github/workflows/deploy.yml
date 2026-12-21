@@ -1,0 +1,54 @@
+name: deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-worker
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy Worker and PWA
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      FEED_KV_NAMESPACE_ID: ${{ vars.FEED_KV_NAMESPACE_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Gate on the UI budget and Worker tests
+        run: |
+          npm run budget
+          npm run test:js
+
+      - name: Bind the KV namespace
+        run: |
+          if [ -z "$FEED_KV_NAMESPACE_ID" ]; then
+            echo "::error::Set the repository variable FEED_KV_NAMESPACE_ID (Settings > Secrets and variables > Actions > Variables)."
+            exit 1
+          fi
+          sed -i "s/REPLACE_WITH_KV_NAMESPACE_ID/${FEED_KV_NAMESPACE_ID}/" wrangler.toml
+
+      - name: Deploy
+        run: npx wrangler deploy
+
+      - name: Summary
+        run: |
+          echo "### Deployed Quiet Internet" >> "$GITHUB_STEP_SUMMARY"
+          echo "Worker and PWA are live. Secrets (SYNC_SECRET, DROP_SECRET) are kept by Cloudflare across deploys." >> "$GITHUB_STEP_SUMMARY"
