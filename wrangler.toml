@@ -1,0 +1,20 @@
+name = "quiet-internet"
+main = "worker/index.js"
+compatibility_date = "2024-09-23"
+workers_dev = true
+
+# Static PWA shell served directly from Workers Static Assets.
+# Only /api/* is routed through the Worker script (saves invocations).
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = ["/api/*"]
+
+# Create with: npx wrangler kv namespace create FEED_KV
+# then paste the returned id below.
+[[kv_namespaces]]
+binding = "FEED_KV"
+id = "REPLACE_WITH_KV_NAMESPACE_ID"
+
+[observability]
+enabled = false

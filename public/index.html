@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="description" content="A quiet, curated reading feed. Read and share without the noise.">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#f6f3ec" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#161513" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="stylesheet" href="/styles.css">
+<title>Quiet Internet</title>
+</head>
+<body>
+<noscript><p class="status">Quiet Internet needs JavaScript to show your feed.</p></noscript>
+<header class="top">
+  <h1 class="brand">Quiet Internet</h1>
+  <div class="top-actions">
+    <button id="health" class="icon-btn" type="button" aria-label="Source health" title="Source health">
+      <span id="health-dot" class="dot dot-ok" aria-hidden="true"></span>
+    </button>
+    <button id="drop-open" class="icon-btn" type="button" aria-label="Drop a link" title="Drop a link">+</button>
+  </div>
+</header>
+
+<nav class="filters" aria-label="Filters">
+  <button type="button" data-filter="all" aria-pressed="true">All</button>
+  <button type="button" data-filter="unread" aria-pressed="false">Unread</button>
+  <button type="button" data-filter="AI" aria-pressed="false">AI</button>
+  <button type="button" data-filter="Tech" aria-pressed="false">Tech</button>
+  <button type="button" data-filter="Business" aria-pressed="false">Business</button>
+  <button type="button" data-filter="Video" aria-pressed="false">Video</button>
+  <button type="button" data-filter="Deep Read" aria-pressed="false">Deep Read</button>
+  <button type="button" data-filter="Saved" aria-pressed="false">Saved</button>
+</nav>
+
+<main>
+  <p id="status" class="status" role="status">Loading…</p>
+  <ol id="feed" class="feed" aria-live="polite"></ol>
+</main>
+
+<dialog id="health-dialog" aria-labelledby="health-title">
+  <form method="dialog" class="dialog-body">
+    <h2 id="health-title">Source health</h2>
+    <ul id="health-list" class="health-list"></ul>
+    <div class="row-end"><button type="submit" class="btn">Close</button></div>
+  </form>
+</dialog>
+
+<dialog id="drop-dialog" aria-labelledby="drop-title">
+  <form id="drop-form" class="dialog-body">
+    <h2 id="drop-title">Drop a link</h2>
+    <label>Link
+      <input name="url" type="url" required inputmode="url" autocomplete="off" placeholder="https://www.linkedin.com/posts/…">
+    </label>
+    <label>Title <span class="muted">(optional)</span>
+      <input name="title" type="text" maxlength="300" autocomplete="off">
+    </label>
+    <label>Note <span class="muted">(optional)</span>
+      <input name="note" type="text" maxlength="300" autocomplete="off">
+    </label>
+    <label>Category
+      <select name="category">
+        <option>Tech</option><option>AI</option><option>Business</option>
+        <option>World</option><option>Video</option><option>Deep Read</option>
+      </select>
+    </label>
+    <p id="drop-msg" class="msg" role="alert"></p>
+    <div class="row-end">
+      <button type="button" class="btn ghost" id="drop-cancel">Cancel</button>
+      <button type="submit" class="btn" id="drop-submit">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="key-dialog" aria-labelledby="key-title">
+  <form id="key-form" class="dialog-body">
+    <h2 id="key-title">Set drop key</h2>
+    <p class="muted">Stored only on this device. Needed once to save links.</p>
+    <label>DROP_SECRET
+      <input name="key" type="password" required autocomplete="off">
+    </label>
+    <p id="key-msg" class="msg" role="alert"></p>
+    <div class="row-end">
+      <button type="button" class="btn ghost" id="key-cancel">Cancel</button>
+      <button type="submit" class="btn">Save key</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script src="/app.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,32 @@
+[
+  {
+    "input": "https://www.Example.com/path/to/article/?utm_source=x&id=5&ref=tw#frag",
+    "expected": "https://example.com/path/to/article?id=5",
+    "id": "c82600f732e98fa9"
+  },
+  {
+    "input": "http://news.site.org/a/b///?fbclid=abc&amp=1&q=hello+world&x=%20y",
+    "expected": "https://news.site.org/a/b?q=hello+world&x=%20y",
+    "id": "4748b4efc161631e"
+  },
+  {
+    "input": "https://youtube.com/watch?v=dQw4w9WgXcQ&utm_medium=social",
+    "expected": "https://youtube.com/watch?v=dQw4w9WgXcQ",
+    "id": "6bc35c67f0de1515"
+  },
+  {
+    "input": "https://www.linkedin.com/posts/someone_activity-123?utm_campaign=share&trk=public",
+    "expected": "https://linkedin.com/posts/someone_activity-123?trk=public",
+    "id": "10b67d7661685812"
+  },
+  {
+    "input": "https://blog.example.com/",
+    "expected": "https://blog.example.com",
+    "id": "83f8b5ca069ad23e"
+  },
+  {
+    "input": "https://a.com/x?gclid=1",
+    "expected": "https://a.com/x",
+    "id": "6ce057ec56351491"
+  }
+]
