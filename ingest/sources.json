@@ -1,0 +1,19 @@
+{
+  "_comment": "Edit freely. type = rss | reddit | youtube. YouTube channel_id must start with UC; Shorts are excluded automatically via the UULF playlist.",
+  "sources": [
+    { "id": "hn", "name": "Hacker News", "type": "rss", "url": "https://hnrss.org/frontpage", "category": "Tech" },
+    { "id": "cloudflare-blog", "name": "Cloudflare Blog", "type": "rss", "url": "https://blog.cloudflare.com/rss/", "category": "Deep Read" },
+    { "id": "netflix-tech", "name": "Netflix Tech Blog", "type": "rss", "url": "https://netflixtechblog.com/feed", "category": "Deep Read" },
+    { "id": "mozilla-hacks", "name": "Mozilla Hacks", "type": "rss", "url": "https://hacks.mozilla.org/feed/", "category": "Tech" },
+    { "id": "simonw", "name": "Simon Willison", "type": "rss", "url": "https://simonwillison.net/atom/everything/", "category": "AI" },
+    { "id": "google-ai", "name": "Google AI Blog", "type": "rss", "url": "https://blog.google/technology/ai/rss/", "category": "AI" },
+    { "id": "ars-technica", "name": "Ars Technica", "type": "rss", "url": "https://feeds.arstechnica.com/arstechnica/technology-lab", "category": "Tech" },
+    { "id": "bbc-world", "name": "BBC World", "type": "rss", "url": "https://feeds.bbci.co.uk/news/world/rss.xml", "category": "World" },
+    { "id": "reddit-machinelearning", "name": "r/MachineLearning", "type": "reddit", "subreddit": "MachineLearning", "category": "AI" },
+    { "id": "reddit-programming", "name": "r/programming", "type": "reddit", "subreddit": "programming", "category": "Tech" },
+    { "id": "yt-3blue1brown", "name": "3Blue1Brown", "type": "youtube", "channel_id": "UCYO_jab_esuFRV4b17AJtAw", "category": "Video" },
+    { "id": "yt-computerphile", "name": "Computerphile", "type": "youtube", "channel_id": "UC9-y-6csu5WGm29I7JiwpnA", "category": "Video" },
+    { "id": "yt-two-minute-papers", "name": "Two Minute Papers", "type": "youtube", "channel_id": "UCbfYPyITQ-7l4upoX8nvctg", "category": "Video" },
+    { "id": "yt-google-developers", "name": "Google for Developers", "type": "youtube", "channel_id": "UC_x5XG1OV2P6uZZ5FSM9Ttw", "category": "Video" }
+  ]
+}
