@@ -34,7 +34,7 @@ jobs:
       - uses: actions/checkout@v4
         if: steps.config.outputs.ready == 'true'
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         if: steps.config.outputs.ready == 'true'
         with:
           python-version: "3.11"
