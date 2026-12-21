@@ -19,7 +19,7 @@
     "deploy": "wrangler deploy"
   },
   "devDependencies": {
-    "jsdom": "^25.0.1",
+    "jsdom": "^31.3.0",
     "wrangler": "^4.0.0"
   }
 }
