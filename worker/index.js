@@ -3,22 +3,41 @@
  *
  * Static PWA files are served by Workers Static Assets (env.ASSETS).
  * This Worker only handles /api/* routes:
- *   GET  /api/feed   public, cached, ETag-aware curated feed read from KV
- *   POST /api/sync   Bearer SYNC_SECRET — GitHub Actions pushes validated feed
- *   POST /api/drop   Bearer DROP_SECRET — instant 1-tap manual link save
+ *   GET    /api/feed       public, cached, ETag-aware curated feed read from KV
+ *   POST   /api/sync       Bearer SYNC_SECRET — ingest pipeline pushes validated feed
+ *   POST   /api/drop       Bearer DROP_SECRET — instant 1-tap manual link save
+ *   POST   /api/post       Bearer DROP_SECRET — create a text, photo, video or link post
+ *   POST   /api/refresh    Bearer DROP_SECRET — delta-only zero-token RSS/News/YouTube refresh
+ *   PATCH  /api/item/:id   Bearer DROP_SECRET — edit any item in the feed
+ *   DELETE /api/item/:id   Bearer DROP_SECRET — delete an item (stays hidden on sync)
+ *   GET    /api/prefs      public read of personal brand, sources, keywords
+ *   PUT    /api/prefs      Bearer DROP_SECRET — update personal brand, sources, keywords
  *
- * All heavy work (RSS parsing, Groq calls) happens in Python on GitHub Actions.
+ * All heavy work (RSS parsing, Groq calls) happens in Python (GitHub Actions or local).
  */
 
 const FEED_KEY = "feed";
-const SCHEMA = 1;
+const PREFS_KEY = "prefs";
+const SCHEMA = 2;
 const MAX_ITEMS = 60;
 const MAX_SEEN = 1500;
-const MAX_BODY_BYTES = 256 * 1024;
+const MAX_DELETED = 500;
+const MAX_BODY_BYTES = 512 * 1024;
+const MAX_SOURCES = 60;
+const MAX_KEYWORDS = 50;
+const REFRESH_COOLDOWN_MS = 3 * 60 * 1000;
+const MAX_REFRESH_SOURCES = 10;
+const MAX_REFRESH_ADD = 12;
+const MAX_REFRESH_PER_SOURCE = 2;
+const REFRESH_UA = "Mozilla/5.0 (compatible; QuietInternetBot/1.0; +https://github.com/zerahlabs/Nointernet)";
 const CATEGORIES = ["AI", "Tech", "Business", "World", "Video", "Deep Read"];
-const TAGS = ["Saved", "LinkedIn"];
+const KINDS = ["article", "post", "photo", "video", "text"];
+const SOURCE_TYPES = ["rss", "reddit", "youtube", "linkedin", "news", "manual"];
+const TAGS = ["Saved", "LinkedIn", "Reddit", "News", "Personal", "Video", "Photo"];
 const JSON_TYPE = "application/json; charset=utf-8";
 const TRACKING_PARAM = /^(utm_.*|ref|fbclid|amp|gclid)$/i;
+const ID_RE = /^[a-f0-9]{16}$/;
+const YT_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 
 const encoder = new TextEncoder();
 
@@ -38,9 +57,21 @@ function starterFeed() {
     metadata: {
       sources: {},
       seen: [],
-      message: "The feed is warming up. The next ingestion run will fill it.",
+      deleted: [],
+      message: "Your personal feed is warming up. Compose a post, drop a link, or run ingest to fill it.",
     },
     items: [],
+  };
+}
+
+function defaultPrefs() {
+  return {
+    brand: "Quiet Internet",
+    include_keywords: [],
+    mute_keywords: [],
+    taste_note: "",
+    sources: [],
+    updated_at: new Date(0).toISOString(),
   };
 }
 
@@ -87,9 +118,43 @@ function safeUrl(value) {
   }
 }
 
+function safeHttpsUrl(value, maxLen = 500) {
+  if (typeof value !== "string" || value.length > maxLen) return null;
+  const u = safeUrl(value);
+  return u && u.protocol === "https:" ? u.href : null;
+}
+
+function extractYouTubeId(rawUrl) {
+  const u = safeUrl(rawUrl);
+  if (!u) return undefined;
+  const host = u.hostname.toLowerCase().replace(/^(www\.|m\.)/, "");
+  let id = "";
+  if (host === "youtu.be") {
+    id = u.pathname.split("/").filter(Boolean)[0] || "";
+  } else if (host === "youtube.com" || host === "youtube-nocookie.com") {
+    if (u.pathname === "/watch") id = u.searchParams.get("v") || "";
+    else {
+      const m = /^\/(?:embed|shorts|live)\/([A-Za-z0-9_-]{11})/.exec(u.pathname);
+      if (m) id = m[1];
+    }
+  }
+  return YT_ID_RE.test(id) ? id : undefined;
+}
+
 function text(value, max) {
   if (typeof value !== "string") return "";
   return value.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
+}
+
+function multilineText(value, max) {
+  if (typeof value !== "string") return "";
+  return value
+    .replace(/\r\n?/g, "\n")
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim()
+    .slice(0, max);
 }
 
 function isoOrNull(value) {
@@ -98,67 +163,157 @@ function isoOrNull(value) {
   return Number.isNaN(t) ? null : new Date(t).toISOString();
 }
 
-function sortNewestFirst(items) {
+function cleanImages(rawImages, rawThumb) {
+  const out = [];
+  const push = (val) => {
+    const ok = safeHttpsUrl(val, 500);
+    if (ok && !out.includes(ok) && out.length < 4) out.push(ok);
+  };
+  if (Array.isArray(rawImages)) rawImages.forEach(push);
+  else if (typeof rawImages === "string") rawImages.split(/\s+/).forEach(push);
+  if (rawThumb) push(rawThumb);
+  return out;
+}
+
+function inferSourceType(rawType, urlStr, sourceId, tag) {
+  if (SOURCE_TYPES.includes(rawType)) return rawType;
+  if (tag === "LinkedIn") return "linkedin";
+  if (tag === "Reddit") return "reddit";
+  if (tag === "News") return "news";
+  if (urlStr) {
+    try {
+      const h = new URL(urlStr).hostname.toLowerCase();
+      if (/(^|\.)linkedin\.com$/.test(h)) return "linkedin";
+      if (/(^|\.)reddit\.com$|^redd\.it$/.test(h)) return "reddit";
+      if (/(^|\.)youtube\.com$|^youtu\.be$/.test(h)) return "youtube";
+    } catch {
+      /* ignore */
+    }
+  }
+  if (tag === "Personal" || sourceId === "manual") return "manual";
+  return "rss";
+}
+
+function inferKind(rawKind, { url, youtubeId, videoUrl, images, sourceType, body, manual }) {
+  if (KINDS.includes(rawKind)) return rawKind;
+  if (youtubeId || videoUrl || sourceType === "youtube") return "video";
+  if (images.length && !url && !body) return "photo";
+  if (!url && images.length) return "photo";
+  if (!url && manual) return "text";
+  if (sourceType === "linkedin" || sourceType === "reddit") return "post";
+  return "article";
+}
+
+function defaultTag(sourceType, manual, kind) {
+  if (sourceType === "linkedin") return "LinkedIn";
+  if (sourceType === "reddit") return "Reddit";
+  if (sourceType === "news") return "News";
+  if (kind === "photo" && manual) return "Photo";
+  if (kind === "video" && manual) return "Video";
+  if (manual) return "Saved";
+  return undefined;
+}
+
+function sortFeed(items) {
   return items.sort((a, b) => {
+    const pa = a.pinned ? 1 : 0;
+    const pb = b.pinned ? 1 : 0;
+    if (pa !== pb) return pb - pa;
     const ta = a.published_at || a.added_at || "";
     const tb = b.published_at || b.added_at || "";
     return ta < tb ? 1 : ta > tb ? -1 : 0;
   });
 }
 
-/** Keeps every manual (saved) item, fills the rest up to MAX_ITEMS. */
+/** Keeps every pinned, manual, and edited item, fills the rest up to MAX_ITEMS. */
 function capItems(items) {
-  const sorted = sortNewestFirst([...items]);
-  const manual = sorted.filter((i) => i.manual);
-  const rest = sorted.filter((i) => !i.manual);
-  const room = Math.max(MAX_ITEMS - manual.length, 0);
-  return sortNewestFirst([...manual, ...rest.slice(0, room)]);
+  const sorted = sortFeed([...items]);
+  const keep = sorted.filter((i) => i.manual || i.pinned || i.edited);
+  const rest = sorted.filter((i) => !i.manual && !i.pinned && !i.edited);
+  const room = Math.max(MAX_ITEMS - keep.length, 0);
+  return sortFeed([...keep, ...rest.slice(0, room)]);
 }
 
-async function cleanItem(raw) {
+async function cleanItem(raw, { allowEmptyUrl = false } = {}) {
   if (!raw || typeof raw !== "object") return null;
-  const url = safeUrl(raw.url);
-  if (!url) return null;
-  const title = text(raw.title, 300);
-  if (!title) return null;
-  const canon = canonicalize(url.href);
-  const id = (await sha256Hex(canon)).slice(0, 16);
 
-  let thumbnail;
-  if (typeof raw.thumbnail === "string" && raw.thumbnail.length <= 500) {
-    const t = safeUrl(raw.thumbnail);
-    if (t && t.protocol === "https:") thumbnail = t.href;
+  const hasRawUrl = typeof raw.url === "string" && raw.url.trim().length > 0;
+  let canon = "";
+  if (hasRawUrl) {
+    const parsed = safeUrl(raw.url);
+    if (!parsed) return null;
+    canon = canonicalize(parsed.href);
+  } else if (!allowEmptyUrl) {
+    return null;
   }
-  const youtubeId = typeof raw.youtube_id === "string" && /^[A-Za-z0-9_-]{11}$/.test(raw.youtube_id) ? raw.youtube_id : undefined;
+
+  const body = multilineText(raw.body, 2000);
+  const summary = text(raw.summary, 300);
+  const title = text(raw.title, 300) || (allowEmptyUrl && body ? text(body, 90) : "");
+  if (!title) return null;
+
+  let id = "";
+  if (canon) {
+    id = (await sha256Hex(canon)).slice(0, 16);
+  } else if (typeof raw.id === "string" && ID_RE.test(raw.id)) {
+    id = raw.id;
+  } else {
+    id = (await sha256Hex(`local:${crypto.randomUUID()}:${Date.now()}`)).slice(0, 16);
+  }
+
+  const images = cleanImages(raw.images, raw.thumbnail);
+  const thumbnail = images[0];
+
+  let youtubeId;
+  if (typeof raw.youtube_id === "string") {
+    if (YT_ID_RE.test(raw.youtube_id)) youtubeId = raw.youtube_id;
+  } else if (canon) {
+    youtubeId = extractYouTubeId(canon);
+  }
+
+  const videoUrl = safeHttpsUrl(raw.video_url, 1000) || undefined;
   const score = Number.isFinite(raw.score) ? Math.min(10, Math.max(0, Math.round(raw.score))) : null;
+  const sourceType = inferSourceType(raw.source_type, canon, text(raw.source_id, 40), raw.tag);
+  const manual = raw.manual === true;
+  const kind = inferKind(raw.kind, { url: canon, youtubeId, videoUrl, images, sourceType, body, manual });
+  const tag = TAGS.includes(raw.tag) ? raw.tag : undefined;
 
   const item = {
     id,
     url: canon,
     title,
-    summary: text(raw.summary, 300),
-    source: text(raw.source, 80) || new URL(canon).hostname,
-    source_id: text(raw.source_id, 40) || "unknown",
-    category: CATEGORIES.includes(raw.category) ? raw.category : "Tech",
+    summary,
+    source: text(raw.source, 80) || (canon ? new URL(canon).hostname : "Personal"),
+    source_id: text(raw.source_id, 40) || (manual ? "manual" : "unknown"),
+    source_type: sourceType,
+    kind,
+    category: CATEGORIES.includes(raw.category) ? raw.category : kind === "video" ? "Video" : "Tech",
     published_at: isoOrNull(raw.published_at),
     added_at: isoOrNull(raw.added_at) || new Date().toISOString(),
     score,
   };
-  if (TAGS.includes(raw.tag)) item.tag = raw.tag;
+  if (body) item.body = body;
+  if (tag) item.tag = tag;
   if (thumbnail) item.thumbnail = thumbnail;
+  if (images.length > 1 || (kind === "photo" && images.length)) item.images = images;
   if (youtubeId) item.youtube_id = youtubeId;
-  if (raw.manual === true) {
+  if (videoUrl) item.video_url = videoUrl;
+  if (manual) {
     item.manual = true;
     item.note = text(raw.note, 300);
+  } else if (raw.note) {
+    item.note = text(raw.note, 300);
   }
+  if (raw.pinned === true) item.pinned = true;
+  if (raw.edited === true) item.edited = true;
   return item;
 }
 
-function cleanMetadata(raw) {
+function cleanMetadata(raw, extraDeleted = []) {
   const meta = raw && typeof raw === "object" ? raw : {};
   const sources = {};
   if (meta.sources && typeof meta.sources === "object") {
-    for (const [id, s] of Object.entries(meta.sources).slice(0, 60)) {
+    for (const [id, s] of Object.entries(meta.sources).slice(0, MAX_SOURCES)) {
       if (!s || typeof s !== "object") continue;
       sources[text(id, 40)] = {
         name: text(s.name, 80),
@@ -170,12 +325,78 @@ function cleanMetadata(raw) {
     }
   }
   const seen = Array.isArray(meta.seen)
-    ? meta.seen.filter((x) => typeof x === "string" && /^[a-f0-9]{16}$/.test(x)).slice(-MAX_SEEN)
+    ? meta.seen.filter((x) => typeof x === "string" && ID_RE.test(x)).slice(-MAX_SEEN)
     : [];
+  const delSet = new Set(
+    [
+      ...(Array.isArray(meta.deleted) ? meta.deleted : []),
+      ...extraDeleted,
+    ].filter((x) => typeof x === "string" && ID_RE.test(x)),
+  );
+  const deleted = [...delSet].slice(-MAX_DELETED);
   return {
     sources,
     seen,
+    deleted,
     last_run: meta.last_run && typeof meta.last_run === "object" ? meta.last_run : null,
+  };
+}
+
+function cleanKeywordList(raw) {
+  const list = Array.isArray(raw) ? raw : typeof raw === "string" ? raw.split(",") : [];
+  const out = [];
+  for (const entry of list) {
+    const k = text(String(entry || ""), 40).toLowerCase();
+    if (k && !out.includes(k) && out.length < MAX_KEYWORDS) out.push(k);
+  }
+  return out;
+}
+
+function cleanSource(raw, idx) {
+  if (!raw || typeof raw !== "object") return null;
+  const type = ["rss", "reddit", "youtube", "news", "linkedin"].includes(raw.type) ? raw.type : "";
+  const name = text(raw.name, 80);
+  if (!type || !name) return null;
+  const rawId = text(raw.id, 40).toLowerCase().replace(/[^a-z0-9_-]/g, "-") || `${type}-${idx + 1}`;
+  const category = CATEGORIES.includes(raw.category) ? raw.category : type === "youtube" ? "Video" : "Tech";
+  const src = { id: rawId, name, type, category, enabled: raw.enabled !== false };
+  if (SOURCE_TYPES.includes(raw.source_type)) src.source_type = raw.source_type;
+  if (type === "reddit") {
+    const sub = text(raw.subreddit, 40).replace(/^r\//i, "").replace(/[^A-Za-z0-9_]/g, "");
+    if (!sub) return null;
+    src.subreddit = sub;
+  } else if (type === "youtube") {
+    const cid = text(raw.channel_id, 30);
+    if (!/^UC[A-Za-z0-9_-]{22}$/.test(cid)) return null;
+    src.channel_id = cid;
+  } else {
+    const u = safeHttpsUrl(raw.url, 500);
+    if (!u) return null;
+    src.url = u;
+  }
+  return src;
+}
+
+function cleanPrefs(raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const sources = [];
+  const seenIds = new Set();
+  if (Array.isArray(src.sources)) {
+    src.sources.slice(0, MAX_SOURCES).forEach((s, idx) => {
+      const clean = cleanSource(s, idx);
+      if (clean && !seenIds.has(clean.id)) {
+        seenIds.add(clean.id);
+        sources.push(clean);
+      }
+    });
+  }
+  return {
+    brand: text(src.brand, 40) || "Quiet Internet",
+    include_keywords: cleanKeywordList(src.include_keywords),
+    mute_keywords: cleanKeywordList(src.mute_keywords),
+    taste_note: multilineText(src.taste_note, 1000),
+    sources,
+    updated_at: new Date().toISOString(),
   };
 }
 
@@ -198,6 +419,13 @@ function authorized(request, secret) {
   if (!secret) return "missing";
   const token = bearerToken(request);
   return token && safeEqual(token, secret) ? "ok" : "denied";
+}
+
+function checkDropAuth(request, env) {
+  const auth = authorized(request, env.DROP_SECRET);
+  if (auth === "missing") return json({ error: "DROP_SECRET is not configured" }, 500);
+  if (auth !== "ok") return json({ error: "Unauthorized" }, 401);
+  return null;
 }
 
 async function readJson(request) {
@@ -224,16 +452,28 @@ async function loadFeedText(env) {
   return null;
 }
 
+async function loadPrefs(env) {
+  const stored = await env.FEED_KV.get(PREFS_KEY);
+  if (!stored) return defaultPrefs();
+  try {
+    const parsed = JSON.parse(stored);
+    if (parsed && typeof parsed === "object") return { ...defaultPrefs(), ...parsed };
+  } catch {
+    /* fall through */
+  }
+  return defaultPrefs();
+}
+
 // ---------- route handlers ----------
 
 async function handleFeed(request, env) {
   if (request.method !== "GET" && request.method !== "HEAD") {
     return json({ error: "Method not allowed" }, 405, { allow: "GET, HEAD" });
   }
-  const loaded = await loadFeedText(env);
+  const [loaded, prefs] = await Promise.all([loadFeedText(env), loadPrefs(env)]);
   const feed = loaded ? loaded.feed : starterFeed();
-  const body = loaded ? loaded.text : JSON.stringify(feed);
-  const etag = `"${feed.updated_at}-${feed.items.length}"`;
+  const payload = { ...feed, prefs };
+  const etag = `"${feed.updated_at}-${feed.items.length}-${prefs.updated_at}"`;
   const headers = {
     "content-type": JSON_TYPE,
     "cache-control": "public, max-age=60",
@@ -242,7 +482,7 @@ async function handleFeed(request, env) {
   if (request.headers.get("if-none-match") === etag) {
     return new Response(null, { status: 304, headers });
   }
-  return new Response(request.method === "HEAD" ? null : body, { status: 200, headers });
+  return new Response(request.method === "HEAD" ? null : JSON.stringify(payload), { status: 200, headers });
 }
 
 async function handleSync(request, env) {
@@ -258,11 +498,28 @@ async function handleSync(request, env) {
     return json({ error: "Expected { items: [...] }" }, 400);
   }
 
+  // Preserve user-owned state (manual posts, edited items, pins, deletions) across syncs.
+  const loaded = await loadFeedText(env);
+  const live = loaded ? loaded.feed : starterFeed();
+  const liveDeleted = Array.isArray(live.metadata?.deleted) ? live.metadata.deleted : [];
+  const deletedSet = new Set(liveDeleted);
+  const protectedItems = new Map();
+  for (const existing of live.items) {
+    if (existing && existing.id && (existing.manual || existing.edited || existing.pinned)) {
+      protectedItems.set(existing.id, existing);
+    }
+  }
+
   const seenIds = new Set();
   const items = [];
+  for (const protectedItem of protectedItems.values()) {
+    seenIds.add(protectedItem.id);
+    items.push(protectedItem);
+  }
   for (const raw of body.items.slice(0, 300)) {
-    const item = await cleanItem(raw);
-    if (item && !seenIds.has(item.id)) {
+    const allowEmpty = Boolean(raw && raw.manual === true);
+    const item = await cleanItem(raw, { allowEmptyUrl: allowEmpty });
+    if (item && !seenIds.has(item.id) && !deletedSet.has(item.id)) {
       seenIds.add(item.id);
       items.push(item);
     }
@@ -271,19 +528,17 @@ async function handleSync(request, env) {
   const feed = {
     schema: SCHEMA,
     updated_at: new Date().toISOString(),
-    metadata: cleanMetadata(body.metadata),
+    metadata: cleanMetadata(body.metadata, liveDeleted),
     items: capItems(items),
   };
-  // Single KV key write: readers see either the old or the new feed, never a mix.
   await env.FEED_KV.put(FEED_KEY, JSON.stringify(feed));
   return json({ ok: true, items: feed.items.length, updated_at: feed.updated_at });
 }
 
 async function handleDrop(request, env) {
   if (request.method !== "POST") return json({ error: "Method not allowed" }, 405, { allow: "POST" });
-  const auth = authorized(request, env.DROP_SECRET);
-  if (auth === "missing") return json({ error: "DROP_SECRET is not configured" }, 500);
-  if (auth !== "ok") return json({ error: "Unauthorized" }, 401);
+  const denied = checkDropAuth(request, env);
+  if (denied) return denied;
 
   const parsed = await readJson(request);
   if (parsed.error) return json({ error: parsed.error }, 400);
@@ -302,27 +557,456 @@ async function handleDrop(request, env) {
     return json({ ok: true, duplicate: true, id });
   }
 
-  const category = CATEGORIES.includes(body.category) ? body.category : "Tech";
+  const sourceType = inferSourceType(body.source_type, canon, "manual", body.tag);
+  const youtubeId = extractYouTubeId(canon);
+  const images = cleanImages(body.images, body.thumbnail);
+  const videoUrl = safeHttpsUrl(body.video_url, 1000) || undefined;
+  const category = CATEGORIES.includes(body.category) ? body.category : youtubeId ? "Video" : "Tech";
+  const note = text(body.note, 300);
+  const bodyText = multilineText(body.body, 2000);
+  const kind = inferKind(body.kind, {
+    url: canon,
+    youtubeId,
+    videoUrl,
+    images,
+    sourceType,
+    body: bodyText,
+    manual: true,
+  });
+
   const item = {
     id,
     url: canon,
     title: text(body.title, 300) || `Saved from ${host}`,
-    summary: text(body.note, 300),
-    source: host,
+    summary: note || (bodyText ? text(bodyText, 220) : ""),
+    source: text(body.source, 80) || host,
     source_id: "manual",
+    source_type: sourceType,
+    kind,
     category,
-    tag: /(^|\.)linkedin\.com$/.test(host) ? "LinkedIn" : "Saved",
+    tag: TAGS.includes(body.tag) ? body.tag : defaultTag(sourceType, true, kind),
     published_at: now,
     added_at: now,
     score: null,
     manual: true,
-    note: text(body.note, 300),
+    note,
   };
+  if (bodyText) item.body = bodyText;
+  if (images.length) item.thumbnail = images[0];
+  if (images.length > 1 || (kind === "photo" && images.length)) item.images = images;
+  if (youtubeId) item.youtube_id = youtubeId;
+  if (videoUrl) item.video_url = videoUrl;
+  if (body.pinned === true) item.pinned = true;
 
+  // Un-delete if user explicitly re-saves a previously deleted link.
+  if (Array.isArray(feed.metadata?.deleted)) {
+    feed.metadata.deleted = feed.metadata.deleted.filter((x) => x !== id);
+  }
   feed.items = capItems([item, ...feed.items]);
   feed.updated_at = now;
   await env.FEED_KV.put(FEED_KEY, JSON.stringify(feed));
-  return json({ ok: true, id });
+  return json({ ok: true, id, item });
+}
+
+async function handlePost(request, env) {
+  if (request.method !== "POST") return json({ error: "Method not allowed" }, 405, { allow: "POST" });
+  const denied = checkDropAuth(request, env);
+  if (denied) return denied;
+
+  const parsed = await readJson(request);
+  if (parsed.error) return json({ error: parsed.error }, 400);
+  const raw = parsed.value || {};
+  const hasUrl = typeof raw.url === "string" && raw.url.trim().length > 0;
+  if (hasUrl && !safeUrl(raw.url)) {
+    return json({ error: "Enter a valid http(s) link or leave URL blank" }, 400);
+  }
+
+  const now = new Date().toISOString();
+  const bodyText = multilineText(raw.body, 2000);
+  const images = cleanImages(raw.images, raw.thumbnail);
+  const videoUrl = safeHttpsUrl(raw.video_url, 1000) || undefined;
+  const title = text(raw.title, 300) || (bodyText ? text(bodyText, 90) : images.length ? "Photo post" : videoUrl ? "Video post" : "");
+  if (!title && !hasUrl) {
+    return json({ error: "Add a title, post text, photo, video, or link" }, 400);
+  }
+
+  const candidate = {
+    ...raw,
+    title: title || undefined,
+    body: bodyText || undefined,
+    summary: text(raw.summary, 300) || text(raw.note, 300) || (bodyText ? text(bodyText, 220) : ""),
+    images,
+    video_url: videoUrl,
+    source: text(raw.source, 80) || (hasUrl ? undefined : "Personal"),
+    source_id: "manual",
+    source_type: raw.source_type || (hasUrl ? undefined : "manual"),
+    tag: TAGS.includes(raw.tag) ? raw.tag : hasUrl ? undefined : "Personal",
+    published_at: now,
+    added_at: now,
+    manual: true,
+    note: text(raw.note, 300),
+    pinned: raw.pinned === true,
+  };
+  const item = await cleanItem(candidate, { allowEmptyUrl: true });
+  if (!item) return json({ error: "Could not create post" }, 400);
+  if (!item.tag) item.tag = defaultTag(item.source_type, true, item.kind) || "Personal";
+
+  const loaded = await loadFeedText(env);
+  const feed = loaded ? loaded.feed : starterFeed();
+  if (feed.items.some((i) => i.id === item.id)) {
+    return json({ ok: true, duplicate: true, id: item.id });
+  }
+  if (Array.isArray(feed.metadata?.deleted)) {
+    feed.metadata.deleted = feed.metadata.deleted.filter((x) => x !== item.id);
+  }
+  feed.items = capItems([item, ...feed.items]);
+  feed.updated_at = now;
+  await env.FEED_KV.put(FEED_KEY, JSON.stringify(feed));
+  return json({ ok: true, id: item.id, item });
+}
+
+async function handleItem(request, env, id) {
+  if (!ID_RE.test(id)) return json({ error: "Invalid item id" }, 400);
+  if (!["PATCH", "POST", "DELETE"].includes(request.method)) {
+    return json({ error: "Method not allowed" }, 405, { allow: "PATCH, POST, DELETE" });
+  }
+  const denied = checkDropAuth(request, env);
+  if (denied) return denied;
+
+  const loaded = await loadFeedText(env);
+  if (!loaded) return json({ error: "Item not found" }, 404);
+  const feed = loaded.feed;
+  const idx = feed.items.findIndex((i) => i.id === id);
+  if (idx === -1) return json({ error: "Item not found" }, 404);
+
+  const now = new Date().toISOString();
+
+  if (request.method === "DELETE") {
+    feed.items.splice(idx, 1);
+    feed.metadata = cleanMetadata(feed.metadata, [id]);
+    feed.updated_at = now;
+    await env.FEED_KV.put(FEED_KEY, JSON.stringify(feed));
+    return json({ ok: true, deleted: id });
+  }
+
+  const parsed = await readJson(request);
+  if (parsed.error) return json({ error: parsed.error }, 400);
+  const patch = parsed.value || {};
+  const current = feed.items[idx];
+
+  // Validate optional updated URL (empty string clears URL only for manual/text posts).
+  let nextUrl = current.url || "";
+  if (Object.prototype.hasOwnProperty.call(patch, "url")) {
+    const rawUrl = typeof patch.url === "string" ? patch.url.trim() : "";
+    if (!rawUrl) nextUrl = "";
+    else {
+      const parsedUrl = safeUrl(rawUrl);
+      if (!parsedUrl) return json({ error: "Enter a valid http(s) link" }, 400);
+      nextUrl = canonicalize(parsedUrl.href);
+    }
+  }
+
+  const nextTitle = Object.prototype.hasOwnProperty.call(patch, "title")
+    ? text(patch.title, 300)
+    : current.title;
+  if (!nextTitle) return json({ error: "Title cannot be empty" }, 400);
+
+  const nextBody = Object.prototype.hasOwnProperty.call(patch, "body")
+    ? multilineText(patch.body, 2000)
+    : current.body || "";
+  const nextSummary = Object.prototype.hasOwnProperty.call(patch, "summary")
+    ? text(patch.summary, 300)
+    : current.summary || "";
+  const nextNote = Object.prototype.hasOwnProperty.call(patch, "note")
+    ? text(patch.note, 300)
+    : current.note || "";
+  const nextImages =
+    Object.prototype.hasOwnProperty.call(patch, "images") || Object.prototype.hasOwnProperty.call(patch, "thumbnail")
+      ? cleanImages(patch.images, patch.thumbnail)
+      : cleanImages(current.images, current.thumbnail);
+  const nextVideoUrl = Object.prototype.hasOwnProperty.call(patch, "video_url")
+    ? safeHttpsUrl(patch.video_url, 1000) || undefined
+    : current.video_url;
+  const nextYt = Object.prototype.hasOwnProperty.call(patch, "video_url") && patch.video_url
+    ? extractYouTubeId(patch.video_url) || (nextUrl ? extractYouTubeId(nextUrl) : undefined)
+    : Object.prototype.hasOwnProperty.call(patch, "url") && nextUrl
+      ? extractYouTubeId(nextUrl)
+      : current.youtube_id;
+
+  const updated = {
+    ...current,
+    id: current.id, // keep stable id across edits so read/pin references remain valid
+    url: nextUrl,
+    title: nextTitle,
+    summary: nextSummary,
+    source: Object.prototype.hasOwnProperty.call(patch, "source") ? text(patch.source, 80) || current.source : current.source,
+    source_type: Object.prototype.hasOwnProperty.call(patch, "source_type") && SOURCE_TYPES.includes(patch.source_type)
+      ? patch.source_type
+      : inferSourceType(current.source_type, nextUrl, current.source_id, patch.tag || current.tag),
+    category: Object.prototype.hasOwnProperty.call(patch, "category") && CATEGORIES.includes(patch.category)
+      ? patch.category
+      : current.category,
+    note: nextNote,
+    edited: true,
+    pinned: Object.prototype.hasOwnProperty.call(patch, "pinned") ? Boolean(patch.pinned) : Boolean(current.pinned),
+  };
+
+  if (nextBody) updated.body = nextBody;
+  else delete updated.body;
+
+  if (Object.prototype.hasOwnProperty.call(patch, "tag")) {
+    if (TAGS.includes(patch.tag)) updated.tag = patch.tag;
+    else if (!patch.tag) delete updated.tag;
+  }
+
+  if (nextImages.length) {
+    updated.thumbnail = nextImages[0];
+    if (nextImages.length > 1 || patch.kind === "photo" || current.kind === "photo") updated.images = nextImages;
+    else delete updated.images;
+  } else {
+    delete updated.thumbnail;
+    delete updated.images;
+  }
+
+  if (nextYt && YT_ID_RE.test(nextYt)) updated.youtube_id = nextYt;
+  else delete updated.youtube_id;
+
+  if (nextVideoUrl && !extractYouTubeId(nextVideoUrl)) updated.video_url = nextVideoUrl;
+  else if (!Object.prototype.hasOwnProperty.call(patch, "video_url") && nextVideoUrl) updated.video_url = nextVideoUrl;
+  else delete updated.video_url;
+
+  updated.kind = Object.prototype.hasOwnProperty.call(patch, "kind") && KINDS.includes(patch.kind)
+    ? patch.kind
+    : inferKind(undefined, {
+        url: nextUrl,
+        youtubeId: updated.youtube_id,
+        videoUrl: updated.video_url,
+        images: nextImages,
+        sourceType: updated.source_type,
+        body: nextBody,
+        manual: Boolean(updated.manual),
+      });
+
+  feed.items[idx] = updated;
+  feed.items = capItems(feed.items);
+  feed.updated_at = now;
+  await env.FEED_KV.put(FEED_KEY, JSON.stringify(feed));
+  return json({ ok: true, id: updated.id, item: updated });
+}
+
+async function handlePrefs(request, env) {
+  if (request.method === "GET" || request.method === "HEAD") {
+    const prefs = await loadPrefs(env);
+    return new Response(request.method === "HEAD" ? null : JSON.stringify(prefs), {
+      status: 200,
+      headers: { "content-type": JSON_TYPE, "cache-control": "public, max-age=30" },
+    });
+  }
+  if (request.method !== "PUT" && request.method !== "POST") {
+    return json({ error: "Method not allowed" }, 405, { allow: "GET, HEAD, PUT, POST" });
+  }
+  const denied = checkDropAuth(request, env);
+  if (denied) return denied;
+
+  const parsed = await readJson(request);
+  if (parsed.error) return json({ error: parsed.error }, 400);
+  const current = await loadPrefs(env);
+  const merged = cleanPrefs({ ...current, ...(parsed.value || {}) });
+  await env.FEED_KV.put(PREFS_KEY, JSON.stringify(merged));
+  return json({ ok: true, prefs: merged });
+}
+
+// ---------- lightweight zero-token RSS/Atom/YouTube delta refresh ----------
+
+function decodeEntities(str) {
+  return String(str || "")
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_, n) => {
+      const code = Number(n);
+      return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : "";
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => {
+      const code = parseInt(h, 16);
+      return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : "";
+    });
+}
+
+function stripTags(raw, max = 260) {
+  return text(decodeEntities(raw).replace(/<[^>]+>/g, " "), max);
+}
+
+function xmlTag(block, tag) {
+  const re = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tag}>`, "i");
+  const m = re.exec(block);
+  return m ? m[1] : "";
+}
+
+function xmlAttr(block, tag, attr) {
+  const re = new RegExp(`<${tag}[^>]*\\b${attr}=["']([^"']+)["'][^>]*>`, "i");
+  const m = re.exec(block);
+  return m ? decodeEntities(m[1]) : "";
+}
+
+function parseFeedXml(xml, source) {
+  const items = [];
+  const blocks = xml.match(/<(?:item|entry)(?:\s[^>]*)?>[\s\S]*?<\/(?:item|entry)>/gi) || [];
+  for (const blk of blocks.slice(0, 8)) {
+    const rawTitle = stripTags(xmlTag(blk, "title"), 220);
+    let link = stripTags(xmlTag(blk, "link"), 1000);
+    if (!link) link = xmlAttr(blk, "link", "href");
+    const vid = text(xmlTag(blk, "yt:videoId"), 20);
+    if (!link && vid && YT_ID_RE.test(vid)) link = `https://www.youtube.com/watch?v=${vid}`;
+    if (!rawTitle || !link) continue;
+    const rawDate = stripTags(xmlTag(blk, "pubDate") || xmlTag(blk, "published") || xmlTag(blk, "updated"), 80);
+    const rawDesc = xmlTag(blk, "description") || xmlTag(blk, "summary") || xmlTag(blk, "media:description");
+    const summary = stripTags(rawDesc, 220);
+    const thumb = xmlAttr(blk, "media:thumbnail", "url") || xmlAttr(blk, "media:content", "url") || (vid && YT_ID_RE.test(vid) ? `https://i.ytimg.com/vi/${vid}/hqdefault.jpg` : "");
+    const stype = source.source_type || source.type || "rss";
+    items.push({
+      url: link,
+      title: rawTitle,
+      summary,
+      source: source.name,
+      source_id: source.id,
+      source_type: SOURCE_TYPES.includes(stype) ? stype : "rss",
+      category: CATEGORIES.includes(source.category) ? source.category : stype === "youtube" ? "Video" : "Tech",
+      published_at: isoOrNull(rawDate),
+      added_at: new Date().toISOString(),
+      thumbnail: safeHttpsUrl(thumb, 500) || undefined,
+      youtube_id: vid && YT_ID_RE.test(vid) ? vid : undefined,
+      tag: stype === "news" ? "News" : stype === "reddit" ? "Reddit" : stype === "linkedin" ? "LinkedIn" : undefined,
+      score: null,
+    });
+  }
+  return items;
+}
+
+function sourceFeedUrl(src) {
+  if (!src || src.enabled === false) return null;
+  if (src.type === "youtube" && /^UC[A-Za-z0-9_-]{22}$/.test(src.channel_id || "")) {
+    return `https://www.youtube.com/feeds/videos.xml?playlist_id=UULF${src.channel_id.slice(2)}`;
+  }
+  if (src.type === "reddit" && src.subreddit) {
+    const sub = String(src.subreddit).replace(/^r\//i, "").replace(/[^A-Za-z0-9_]/g, "");
+    return sub ? `https://www.reddit.com/r/${sub}/.rss` : null;
+  }
+  return safeHttpsUrl(src.url, 500);
+}
+
+function matchesMute(item, mutes) {
+  if (!mutes.length) return false;
+  const hay = `${item.title || ""} ${item.summary || ""} ${item.source || ""}`.toLowerCase();
+  return mutes.some((w) => w && hay.includes(w));
+}
+
+async function handleRefresh(request, env) {
+  if (request.method !== "POST") return json({ error: "Method not allowed" }, 405, { allow: "POST" });
+  const denied = checkDropAuth(request, env);
+  if (denied) return denied;
+
+  const [loaded, prefs] = await Promise.all([loadFeedText(env), loadPrefs(env)]);
+  const feed = loaded ? loaded.feed : starterFeed();
+  const meta = feed.metadata && typeof feed.metadata === "object" ? feed.metadata : {};
+  const lastMs = meta.last_refresh_at ? Date.parse(meta.last_refresh_at) : 0;
+  const nowMs = Date.now();
+  const elapsed = nowMs - (Number.isNaN(lastMs) ? 0 : lastMs);
+  if (elapsed >= 0 && elapsed < REFRESH_COOLDOWN_MS) {
+    return json({
+      ok: true,
+      throttled: true,
+      added: 0,
+      tokens_used: 0,
+      retry_after_s: Math.ceil((REFRESH_COOLDOWN_MS - elapsed) / 1000),
+      updated_at: feed.updated_at,
+    });
+  }
+
+  const enabled = (Array.isArray(prefs.sources) ? prefs.sources : [])
+    .filter((s) => s && s.enabled !== false && sourceFeedUrl(s))
+    .slice(0, MAX_REFRESH_SOURCES);
+  if (!enabled.length) {
+    return json({ ok: true, added: 0, tokens_used: 0, message: "No sources configured yet. Add sources in Settings." });
+  }
+
+  const existingIds = new Set(feed.items.map((i) => i.id));
+  const seenSet = new Set(Array.isArray(meta.seen) ? meta.seen : []);
+  const deletedSet = new Set(Array.isArray(meta.deleted) ? meta.deleted : []);
+  const mutes = Array.isArray(prefs.mute_keywords) ? prefs.mute_keywords.map((k) => String(k).toLowerCase()) : [];
+
+  const nowIso = new Date(nowMs).toISOString();
+  const health = { ...(meta.sources && typeof meta.sources === "object" ? meta.sources : {}) };
+
+  const results = await Promise.allSettled(
+    enabled.map(async (src) => {
+      const target = sourceFeedUrl(src);
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 4500);
+      try {
+        const res = await fetch(target, {
+          headers: { "user-agent": REFRESH_UA, accept: "application/rss+xml, application/atom+xml, text/xml, */*" },
+          signal: ctrl.signal,
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const xml = await res.text();
+        if (xml.length > 600 * 1024) throw new Error("Feed too large");
+        const parsed = parseFeedXml(xml, src);
+        if (!parsed.length) throw new Error("no items");
+        return { src, parsed };
+      } finally {
+        clearTimeout(timer);
+      }
+    }),
+  );
+
+  const newlyAdded = [];
+  for (let i = 0; i < results.length; i++) {
+    const r = results[i];
+    const src = enabled[i];
+    if (r.status === "rejected") {
+      const carried = feed.items.filter((x) => x.source_id === src.id).length;
+      health[src.id] = {
+        name: src.name,
+        status: "degraded",
+        reason: `${String(r.reason?.message || r.reason || "fetch failed").slice(0, 80)}; kept ${carried} earlier items`,
+        updated_at: nowIso,
+        items: carried,
+      };
+      continue;
+    }
+    const { parsed } = r.value;
+    health[src.id] = { name: src.name, status: "ok", reason: "", updated_at: nowIso, items: parsed.length };
+    let perSrc = 0;
+    for (const raw of parsed) {
+      if (newlyAdded.length >= MAX_REFRESH_ADD || perSrc >= MAX_REFRESH_PER_SOURCE) break;
+      if (matchesMute(raw, mutes)) continue;
+      const clean = await cleanItem(raw);
+      if (!clean) continue;
+      if (existingIds.has(clean.id) || seenSet.has(clean.id) || deletedSet.has(clean.id)) continue;
+      existingIds.add(clean.id);
+      seenSet.add(clean.id);
+      newlyAdded.push(clean);
+      perSrc += 1;
+    }
+  }
+
+  // Save KV write when nothing new arrived (keeps zero wasted writes).
+  if (!newlyAdded.length) {
+    return json({ ok: true, added: 0, checked: enabled.length, tokens_used: 0, updated_at: feed.updated_at });
+  }
+
+  feed.items = capItems([...newlyAdded, ...feed.items]);
+  feed.metadata = {
+    ...cleanMetadata({ ...meta, sources: health, seen: [...seenSet] }, [...deletedSet]),
+    last_refresh_at: nowIso,
+  };
+  feed.updated_at = nowIso;
+  await env.FEED_KV.put(FEED_KEY, JSON.stringify(feed));
+  return json({ ok: true, added: newlyAdded.length, checked: enabled.length, tokens_used: 0, updated_at: nowIso });
 }
 
 // ---------- entry point ----------
@@ -334,16 +1018,15 @@ export default {
       return env.ASSETS.fetch(request);
     }
     try {
-      switch (url.pathname) {
-        case "/api/feed":
-          return await handleFeed(request, env);
-        case "/api/sync":
-          return await handleSync(request, env);
-        case "/api/drop":
-          return await handleDrop(request, env);
-        default:
-          return json({ error: "Not found" }, 404);
-      }
+      if (url.pathname === "/api/feed") return await handleFeed(request, env);
+      if (url.pathname === "/api/sync") return await handleSync(request, env);
+      if (url.pathname === "/api/drop") return await handleDrop(request, env);
+      if (url.pathname === "/api/post") return await handlePost(request, env);
+      if (url.pathname === "/api/refresh") return await handleRefresh(request, env);
+      if (url.pathname === "/api/prefs") return await handlePrefs(request, env);
+      const itemMatch = /^\/api\/item\/([^/]+)$/.exec(url.pathname);
+      if (itemMatch) return await handleItem(request, env, itemMatch[1]);
+      return json({ error: "Not found" }, 404);
     } catch (err) {
       console.error("worker error", err && err.message);
       return json({ error: "Internal error" }, 500);

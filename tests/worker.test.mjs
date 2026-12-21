@@ -173,3 +173,137 @@ test("routing: unknown api routes, wrong methods, and static assets", async () =
   assert.equal((await worker.fetch(req("/api/feed", { method: "POST" }), env)).status, 405);
   assert.equal(await (await worker.fetch(req("/index.html"), env)).text(), "asset-body");
 });
+
+test("post creates URL-less text and photo posts, edit updates them, and sync preserves them", async () => {
+  const { env } = makeEnv();
+  // Create a personal text post with no URL
+  const createRes = await worker.fetch(
+    req("/api/post", {
+      method: "POST",
+      token: DROP,
+      body: {
+        title: "Morning note",
+        body: "First line\n\nSecond paragraph",
+        kind: "photo",
+        images: ["https://images.example.org/a.jpg", "http://insecure.example.org/b.jpg"],
+        category: "Deep Read",
+        pinned: true,
+      },
+    }),
+    env,
+  );
+  assert.equal(createRes.status, 200);
+  const created = await createRes.json();
+  assert.equal(created.item.kind, "photo");
+  assert.equal(created.item.images.length, 1, "insecure http image must be stripped");
+  assert.equal(created.item.pinned, true);
+  assert.equal(created.item.body, "First line\n\nSecond paragraph");
+
+  // Edit the post
+  const editRes = await worker.fetch(
+    req(`/api/item/${created.id}`, {
+      method: "PATCH",
+      token: DROP,
+      body: { title: "Edited morning note", note: "Keep this forever", pinned: true },
+    }),
+    env,
+  );
+  assert.equal(editRes.status, 200);
+  const edited = await editRes.json();
+  assert.equal(edited.item.edited, true);
+  assert.equal(edited.item.title, "Edited morning note");
+
+  // Sync should preserve edited/manual/pinned post and never overwrite it
+  const syncItemsList = syncItems(5);
+  const syncRes = await worker.fetch(req("/api/sync", { method: "POST", token: SYNC, body: { items: syncItemsList } }), env);
+  assert.equal(syncRes.status, 200);
+  const feed = await (await worker.fetch(req("/api/feed"), env)).json();
+  assert.equal(feed.items[0].id, created.id, "pinned post stays at top");
+  assert.equal(feed.items[0].title, "Edited morning note");
+
+  // Delete an ingested item and verify sync respects deletion
+  const target = feed.items.find((i) => !i.manual);
+  const delRes = await worker.fetch(req(`/api/item/${target.id}`, { method: "DELETE", token: DROP }), env);
+  assert.equal(delRes.status, 200);
+  await worker.fetch(req("/api/sync", { method: "POST", token: SYNC, body: { items: syncItemsList } }), env);
+  const afterSync = await (await worker.fetch(req("/api/feed"), env)).json();
+  assert.ok(!afterSync.items.some((i) => i.id === target.id), "deleted item must stay removed after sync");
+});
+
+test("prefs stores editable brand, keywords, and validated sources", async () => {
+  const { env } = makeEnv();
+  const denied = await worker.fetch(req("/api/prefs", { method: "PUT", body: { brand: "X" } }), env);
+  assert.equal(denied.status, 401);
+
+  const put = await worker.fetch(
+    req("/api/prefs", {
+      method: "PUT",
+      token: DROP,
+      body: {
+        brand: "My Internet",
+        include_keywords: ["AI", "design"],
+        mute_keywords: "crypto, spam",
+        sources: [
+          { id: "r-tech", name: "r/technology", type: "reddit", subreddit: "r/technology", category: "Tech" },
+          { id: "bad", name: "Bad RSS", type: "rss", url: "javascript:alert(1)", category: "Tech" },
+        ],
+      },
+    }),
+    env,
+  );
+  assert.equal(put.status, 200);
+  const data = await put.json();
+  assert.equal(data.prefs.brand, "My Internet");
+  assert.deepEqual(data.prefs.mute_keywords, ["crypto", "spam"]);
+  assert.equal(data.prefs.sources.length, 1);
+  assert.equal(data.prefs.sources[0].subreddit, "technology");
+
+  const feed = await (await worker.fetch(req("/api/feed"), env)).json();
+  assert.equal(feed.prefs.brand, "My Internet");
+});
+
+test("refresh enforces auth, pulls only unseen RSS items with zero tokens, and throttles repeat hits", async () => {
+  const { env } = makeEnv();
+  assert.equal((await worker.fetch(req("/api/refresh", { method: "POST" }), env)).status, 401);
+
+  await worker.fetch(
+    req("/api/prefs", {
+      method: "PUT",
+      token: DROP,
+      body: {
+        brand: "My Personal Internet",
+        mute_keywords: ["spamword"],
+        sources: [{ id: "news1", name: "World News", type: "news", source_type: "news", url: "https://news.test/rss.xml", category: "World" }],
+      },
+    }),
+    env,
+  );
+
+  const origFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async (url) => {
+    calls += 1;
+    assert.equal(url, "https://news.test/rss.xml");
+    return new Response(
+      `<?xml version="1.0"?><rss version="2.0"><channel>
+        <item><title>Fresh breaking science update</title><link>https://news.test/a</link><description>Detailed report.</description></item>
+        <item><title>Ignore this spamword item</title><link>https://news.test/b</link><description>Noise.</description></item>
+      </channel></rss>`,
+      { status: 200, headers: { "content-type": "application/xml" } },
+    );
+  };
+  try {
+    const first = await (await worker.fetch(req("/api/refresh", { method: "POST", token: DROP }), env)).json();
+    assert.equal(first.ok, true);
+    assert.equal(first.added, 1, "muted item must be skipped");
+    assert.equal(first.tokens_used, 0);
+    assert.equal(calls, 1);
+
+    const second = await (await worker.fetch(req("/api/refresh", { method: "POST", token: DROP }), env)).json();
+    assert.equal(second.throttled, true);
+    assert.equal(second.added, 0);
+    assert.equal(calls, 1, "cooldown must prevent duplicate upstream fetches");
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

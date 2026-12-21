@@ -93,10 +93,29 @@ def _struct_iso(st: Any) -> str | None:
 
 def _raw_item(url: str, title: str, source: dict[str, Any], *, summary: str = "",
               published: str | None = None, thumbnail: str | None = None,
-              youtube_id: str | None = None) -> dict[str, Any] | None:
+              images: list[str] | None = None, youtube_id: str | None = None,
+              body: str = "", kind: str | None = None,
+              source_type: str | None = None) -> dict[str, Any] | None:
     if not url or not title:
         return None
     canon = canonicalize(url)
+    stype = source_type or source.get("source_type") or source.get("type") or "rss"
+    if stype not in ("rss", "reddit", "youtube", "linkedin", "news", "manual"):
+        stype = "rss"
+    safe_imgs: list[str] = []
+    for candidate in ([thumbnail] if thumbnail else []) + (images or []):
+        if isinstance(candidate, str) and candidate.startswith("https://") and len(candidate) <= 500:
+            if candidate not in safe_imgs and len(safe_imgs) < 4:
+                safe_imgs.append(candidate)
+    if not kind:
+        if youtube_id:
+            kind = "video"
+        elif stype == "reddit" and safe_imgs and _is_direct_image(url):
+            kind = "photo"
+        elif stype in ("reddit", "linkedin"):
+            kind = "post"
+        else:
+            kind = "article"
     item: dict[str, Any] = {
         "id": item_id(canon),
         "url": canon,
@@ -104,14 +123,56 @@ def _raw_item(url: str, title: str, source: dict[str, Any], *, summary: str = ""
         "summary": html_to_text(summary, 600),
         "source": source["name"],
         "source_id": source["id"],
+        "source_type": stype,
+        "kind": kind,
         "category": source.get("category", "Tech"),
         "published_at": published,
     }
-    if thumbnail and thumbnail.startswith("https://"):
-        item["thumbnail"] = thumbnail
+    if body:
+        item["body"] = html_to_text(body, 2000)
+    if stype == "reddit":
+        item["tag"] = "Reddit"
+    elif stype == "linkedin":
+        item["tag"] = "LinkedIn"
+    elif stype == "news":
+        item["tag"] = "News"
+    if safe_imgs:
+        item["thumbnail"] = safe_imgs[0]
+        if len(safe_imgs) > 1 or kind == "photo":
+            item["images"] = safe_imgs
     if youtube_id:
         item["youtube_id"] = youtube_id
     return item
+
+
+_IMG_EXT = re.compile(r"\.(?:jpg|jpeg|png|webp|gif)(?:\?|$)", re.IGNORECASE)
+
+
+def _is_direct_image(url: str) -> bool:
+    host = (urlsplit(url).hostname or "").lower()
+    if host in ("i.redd.it", "i.imgur.com"):
+        return True
+    return bool(_IMG_EXT.search(url))
+
+
+def _entry_images(entry: Any) -> list[str]:
+    imgs: list[str] = []
+    for media in entry.get("media_thumbnail", []) or []:
+        u = media.get("url")
+        if u and u.startswith("https://"):
+            imgs.append(u)
+    for media in entry.get("media_content", []) or []:
+        u = media.get("url")
+        mtype = str(media.get("type") or "")
+        medium = str(media.get("medium") or "")
+        if u and u.startswith("https://") and (medium == "image" or mtype.startswith("image/") or _is_direct_image(u)):
+            imgs.append(u)
+    for enc in entry.get("enclosures", []) or []:
+        u = enc.get("href") or enc.get("url")
+        etype = str(enc.get("type") or "")
+        if u and u.startswith("https://") and etype.startswith("image/"):
+            imgs.append(u)
+    return imgs[:4]
 
 
 def _entries_to_items(entries: list[Any], source: dict[str, Any]) -> list[dict[str, Any]]:
@@ -119,13 +180,11 @@ def _entries_to_items(entries: list[Any], source: dict[str, Any]) -> list[dict[s
     for e in entries[:MAX_ENTRIES]:
         link = e.get("link") or ""
         published = _struct_iso(e.get("published_parsed") or e.get("updated_parsed"))
-        thumb = None
-        for media in e.get("media_thumbnail", []) or []:
-            thumb = media.get("url")
-            break
+        imgs = _entry_images(e)
         item = _raw_item(link, e.get("title", ""), source,
                          summary=e.get("summary") or e.get("description") or "",
-                         published=published, thumbnail=thumb)
+                         published=published, thumbnail=imgs[0] if imgs else None,
+                         images=imgs)
         if item:
             out.append(item)
     return out
@@ -190,8 +249,19 @@ def _reddit_json(source: dict[str, Any], token: str) -> list[dict[str, Any]]:
         if d.get("is_self") or not link.startswith("http"):
             link = "https://www.reddit.com" + d.get("permalink", "")
         published = _iso(d.get("created_utc"))
-        item = _raw_item(link, d.get("title", ""), source, summary=d.get("selftext", "")[:600],
-                         published=published)
+        imgs: list[str] = []
+        if _is_direct_image(link) and link.startswith("https://"):
+            imgs.append(link)
+        else:
+            thumb = d.get("thumbnail") or ""
+            if isinstance(thumb, str) and thumb.startswith("https://"):
+                imgs.append(thumb)
+        selftext = d.get("selftext", "") or ""
+        item = _raw_item(link, d.get("title", ""), source, summary=selftext[:600],
+                         body=selftext[:2000], published=published,
+                         thumbnail=imgs[0] if imgs else None, images=imgs,
+                         kind="photo" if _is_direct_image(link) else "post",
+                         source_type="reddit")
         if item:
             out.append(item)
     return out
@@ -258,7 +328,7 @@ def fetch_youtube(source: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
-FETCHERS = {"rss": fetch_rss, "reddit": fetch_reddit, "youtube": fetch_youtube}
+FETCHERS = {"rss": fetch_rss, "news": fetch_rss, "linkedin": fetch_rss, "reddit": fetch_reddit, "youtube": fetch_youtube}
 
 
 def fetch_source(source: dict[str, Any]) -> list[dict[str, Any]]:

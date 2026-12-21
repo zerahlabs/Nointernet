@@ -3,89 +3,442 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="description" content="A quiet, curated reading feed. Read and share without the noise.">
+<meta name="description" content="Your personal, editable social feed. Curated Reddit, LinkedIn, news, videos, photos, and notes without the noise.">
 <meta name="robots" content="noindex, nofollow">
-<meta name="theme-color" content="#f6f3ec" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#161513" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f7f5f0" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#11110f" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="MyInternet">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/icon-192.png">
 <link rel="stylesheet" href="/styles.css">
-<title>Quiet Internet</title>
+<title>My Personal Internet</title>
 </head>
 <body>
-<noscript><p class="status">Quiet Internet needs JavaScript to show your feed.</p></noscript>
-<header class="top">
-  <h1 class="brand">Quiet Internet</h1>
-  <div class="top-actions">
-    <button id="health" class="icon-btn" type="button" aria-label="Source health" title="Source health">
-      <span id="health-dot" class="dot dot-ok" aria-hidden="true"></span>
-    </button>
-    <button id="drop-open" class="icon-btn" type="button" aria-label="Drop a link" title="Drop a link">+</button>
-  </div>
-</header>
+<noscript><p class="status">This app needs JavaScript to show your personal feed.</p></noscript>
 
-<nav class="filters" aria-label="Filters">
-  <button type="button" data-filter="all" aria-pressed="true">All</button>
-  <button type="button" data-filter="unread" aria-pressed="false">Unread</button>
-  <button type="button" data-filter="AI" aria-pressed="false">AI</button>
-  <button type="button" data-filter="Tech" aria-pressed="false">Tech</button>
-  <button type="button" data-filter="Business" aria-pressed="false">Business</button>
-  <button type="button" data-filter="Video" aria-pressed="false">Video</button>
-  <button type="button" data-filter="Deep Read" aria-pressed="false">Deep Read</button>
-  <button type="button" data-filter="Saved" aria-pressed="false">Saved</button>
+<div class="app-shell">
+  <!-- Desktop Left Navigation Rail -->
+  <aside class="sidebar" aria-label="Navigation">
+    <div class="sidebar-brand">
+      <img src="/icon.svg" alt="" width="34" height="34" class="brand-mark">
+      <div class="brand-copy">
+        <span id="sidebar-brand" class="brand-wordmark">Quiet Internet</span>
+        <span class="brand-sub">Personal edition</span>
+      </div>
+    </div>
+
+    <button id="rail-compose" class="btn primary compose-cta" type="button">
+      <span class="cta-plus" aria-hidden="true"></span>
+      <span>Compose or Drop</span>
+    </button>
+
+    <div class="rail-scroll">
+      <div class="rail-group">
+        <h2 class="rail-label">Library</h2>
+        <div class="rail-list" id="rail-library"></div>
+      </div>
+      <div class="rail-group">
+        <h2 class="rail-label">Streams</h2>
+        <div class="rail-list" id="rail-streams"></div>
+      </div>
+      <div class="rail-group">
+        <h2 class="rail-label">Topics</h2>
+        <div class="rail-list" id="rail-topics"></div>
+      </div>
+    </div>
+
+    <div class="rail-footer">
+      <button id="rail-health" class="rail-status-btn" type="button" aria-label="Source health">
+        <span id="rail-health-dot" class="dot dot-ok" aria-hidden="true"></span>
+        <span id="rail-health-text">Sources healthy</span>
+      </button>
+      <button id="rail-prefs" class="rail-icon-btn" type="button" aria-label="Sources and preferences" title="Sources &amp; preferences"></button>
+    </div>
+  </aside>
+
+  <!-- Main Content Column -->
+  <div class="content-col">
+    <header class="top">
+      <div class="top-left">
+        <img src="/icon.svg" alt="" width="28" height="28" class="brand-mark mobile-only">
+        <h1 id="brand-title" class="brand">Quiet Internet</h1>
+      </div>
+
+      <div class="top-center">
+        <div id="view-title" class="view-title">All Items</div>
+        <span id="view-count" class="view-count" aria-live="polite"></span>
+      </div>
+
+      <div class="top-actions">
+        <div class="view-toggle" role="group" aria-label="Layout view">
+          <button id="layout-stream" class="seg-btn" type="button" aria-pressed="true" title="Stream view" aria-label="Stream view"></button>
+          <button id="layout-grid" class="seg-btn" type="button" aria-pressed="false" title="Magazine grid" aria-label="Magazine grid view"></button>
+          <button id="layout-compact" class="seg-btn" type="button" aria-pressed="false" title="Headlines list" aria-label="Compact headlines view"></button>
+        </div>
+        <button id="refresh-btn" class="icon-btn" type="button" aria-label="Refresh latest news" title="Refresh latest ( R )"></button>
+        <button id="search-toggle" class="icon-btn" type="button" aria-label="Search feed" aria-expanded="false" title="Search ( / )"></button>
+        <button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle color theme" title="Switch theme ( T )"></button>
+        <button id="prefs-open" class="icon-btn mobile-only" type="button" aria-label="Sources and preferences" title="Sources &amp; preferences"></button>
+        <button id="health" class="icon-btn mobile-only" type="button" aria-label="Source health" title="Source health">
+          <span id="health-dot" class="dot dot-ok" aria-hidden="true"></span>
+        </button>
+        <button id="drop-open" class="icon-btn primary-icon" type="button" aria-label="Compose or drop a link" title="Compose or drop ( N )"></button>
+      </div>
+    </header>
+
+    <div id="search-bar" class="search-bar" hidden>
+      <div class="search-wrap">
+        <span id="search-icon" class="search-lead" aria-hidden="true"></span>
+        <input id="search-input" type="search" placeholder="Search headlines, Reddit, LinkedIn, news, notes…" autocomplete="off" aria-label="Search feed">
+        <button id="search-clear" class="btn ghost small" type="button">Clear</button>
+      </div>
+    </div>
+
+    <nav class="filters" aria-label="Filters">
+      <button type="button" data-filter="all" aria-pressed="true">All</button>
+      <button type="button" data-filter="unread" aria-pressed="false">Unread</button>
+      <button type="button" data-filter="Pinned" aria-pressed="false">Pinned</button>
+      <button type="button" data-filter="Saved" aria-pressed="false">Saved</button>
+      <button type="button" data-filter="src:reddit" aria-pressed="false">Reddit</button>
+      <button type="button" data-filter="src:linkedin" aria-pressed="false">LinkedIn</button>
+      <button type="button" data-filter="src:news" aria-pressed="false">News</button>
+      <button type="button" data-filter="Video" aria-pressed="false">Video</button>
+      <button type="button" data-filter="kind:photo" aria-pressed="false">Photos</button>
+      <button type="button" data-filter="kind:text" aria-pressed="false">Text</button>
+      <button type="button" data-filter="AI" aria-pressed="false">AI</button>
+      <button type="button" data-filter="Tech" aria-pressed="false">Tech</button>
+      <button type="button" data-filter="Business" aria-pressed="false">Business</button>
+      <button type="button" data-filter="World" aria-pressed="false">World</button>
+      <button type="button" data-filter="Deep Read" aria-pressed="false">Deep Read</button>
+    </nav>
+
+    <div id="ptr-indicator" class="ptr-indicator" aria-live="polite" hidden>Pull down to refresh</div>
+
+    <main>
+      <div id="feed-summary" class="feed-summary" hidden></div>
+      <div id="skeletons" class="skeleton-list" aria-hidden="true">
+        <div class="skel-card"><div class="skel-line w-30"></div><div class="skel-line w-85 tall"></div><div class="skel-line w-95"></div><div class="skel-line w-60"></div></div>
+        <div class="skel-card"><div class="skel-box"></div><div class="skel-line w-75 tall"></div><div class="skel-line w-90"></div></div>
+        <div class="skel-card"><div class="skel-line w-40"></div><div class="skel-line w-80 tall"></div><div class="skel-line w-55"></div></div>
+      </div>
+      <div id="status" class="status" role="status" hidden>Loading…</div>
+      <ol id="feed" class="feed" aria-live="polite"></ol>
+    </main>
+  </div>
+
+  <!-- Wide-Screen Context Rail -->
+  <aside class="inspector" aria-label="Your space overview">
+    <section class="panel quick-panel">
+      <h2 class="panel-title">Add to your internet</h2>
+      <p class="panel-desc">Save a link from Reddit, LinkedIn, YouTube, or write a personal post with photos and notes.</p>
+      <div class="quick-grid">
+        <button id="quick-post" class="quick-btn" type="button"></button>
+        <button id="quick-link" class="quick-btn" type="button"></button>
+      </div>
+    </section>
+
+    <section class="panel stats-panel">
+      <h2 class="panel-title">Edition Snapshot</h2>
+      <div class="stat-list" id="snapshot-stats"></div>
+      <p id="last-updated" class="panel-meta"></p>
+    </section>
+
+    <section class="panel source-panel">
+      <div class="panel-head">
+        <h2 class="panel-title">Channels</h2>
+        <button id="manage-sources-link" class="text-link" type="button">Manage</button>
+      </div>
+      <ul id="inspector-sources" class="mini-sources"></ul>
+    </section>
+
+    <section class="panel keys-panel">
+      <h2 class="panel-title">Shortcuts</h2>
+      <ul class="shortcut-list">
+        <li><span>Refresh latest</span><kbd>R</kbd></li>
+        <li><span>Search</span><kbd>/</kbd></li>
+        <li><span>Compose</span><kbd>N</kbd></li>
+        <li><span>Switch view</span><kbd>G</kbd></li>
+        <li><span>Theme</span><kbd>T</kbd></li>
+      </ul>
+    </section>
+  </aside>
+</div>
+
+<!-- Native-style Mobile Bottom Navigation -->
+<nav class="bottom-nav" aria-label="Mobile navigation">
+  <button id="bnav-home" class="bnav-btn" type="button" aria-pressed="true"></button>
+  <button id="bnav-unread" class="bnav-btn" type="button" aria-pressed="false"></button>
+  <button id="bnav-add" class="bnav-btn bnav-add" type="button" aria-label="Compose or drop"></button>
+  <button id="bnav-refresh" class="bnav-btn" type="button" aria-label="Refresh latest news"></button>
+  <button id="bnav-search" class="bnav-btn" type="button" aria-label="Search feed"></button>
 </nav>
 
-<main>
-  <p id="status" class="status" role="status">Loading…</p>
-  <ol id="feed" class="feed" aria-live="polite"></ol>
-</main>
-
+<!-- Dialogs -->
 <dialog id="health-dialog" aria-labelledby="health-title">
   <form method="dialog" class="dialog-body">
-    <h2 id="health-title">Source health</h2>
+    <div class="dialog-head">
+      <h2 id="health-title">Source health</h2>
+      <button type="submit" class="btn ghost small">Close</button>
+    </div>
     <ul id="health-list" class="health-list"></ul>
-    <div class="row-end"><button type="submit" class="btn">Close</button></div>
   </form>
 </dialog>
 
 <dialog id="drop-dialog" aria-labelledby="drop-title">
-  <form id="drop-form" class="dialog-body">
-    <h2 id="drop-title">Drop a link</h2>
-    <label>Link
-      <input name="url" type="url" required inputmode="url" autocomplete="off" placeholder="https://www.linkedin.com/posts/…">
-    </label>
-    <label>Title <span class="muted">(optional)</span>
-      <input name="title" type="text" maxlength="300" autocomplete="off">
-    </label>
-    <label>Note <span class="muted">(optional)</span>
-      <input name="note" type="text" maxlength="300" autocomplete="off">
-    </label>
-    <label>Category
-      <select name="category">
-        <option>Tech</option><option>AI</option><option>Business</option>
-        <option>World</option><option>Video</option><option>Deep Read</option>
-      </select>
-    </label>
-    <p id="drop-msg" class="msg" role="alert"></p>
-    <div class="row-end">
-      <button type="button" class="btn ghost" id="drop-cancel">Cancel</button>
-      <button type="submit" class="btn" id="drop-submit">Save</button>
+  <div class="dialog-body">
+    <div class="dialog-head">
+      <h2 id="drop-title">Drop a link</h2>
+      <div class="tabs" role="tablist" aria-label="Create mode">
+        <button type="button" role="tab" id="tab-drop" data-mode="drop" aria-selected="true">Drop link</button>
+        <button type="button" role="tab" id="tab-post" data-mode="post" aria-selected="false">Write post</button>
+      </div>
     </div>
+
+    <form id="drop-form" class="stack">
+      <label>Link
+        <input name="url" type="url" required inputmode="url" autocomplete="off" placeholder="https://www.linkedin.com/posts/… or Reddit / YouTube / news">
+      </label>
+      <label>Title <span class="muted">(optional)</span>
+        <input name="title" type="text" maxlength="300" autocomplete="off" placeholder="Auto-filled if left blank">
+      </label>
+      <label>Note <span class="muted">(optional)</span>
+        <input name="note" type="text" maxlength="300" autocomplete="off" placeholder="Why you saved this">
+      </label>
+      <label>Category
+        <select name="category">
+          <option>Tech</option><option>AI</option><option>Business</option>
+          <option>World</option><option>Video</option><option>Deep Read</option>
+        </select>
+      </label>
+      <p id="drop-msg" class="msg" role="alert"></p>
+      <div class="row-end">
+        <button type="button" class="btn ghost" id="drop-cancel">Cancel</button>
+        <button type="submit" class="btn primary" id="drop-submit">Save</button>
+      </div>
+    </form>
+
+    <form id="post-form" class="stack" hidden>
+      <label>Headline <span class="muted">(optional if writing body)</span>
+        <input name="title" type="text" maxlength="300" autocomplete="off" placeholder="A thought, update, or highlight">
+      </label>
+      <label>Text / post body
+        <textarea name="body" rows="4" maxlength="2000" placeholder="Write anything you want in your personal feed…"></textarea>
+      </label>
+      <div class="grid-2">
+        <label>Type
+          <select name="kind">
+            <option value="text">Text note</option>
+            <option value="post">Social post</option>
+            <option value="photo">Photo post</option>
+            <option value="video">Video post</option>
+            <option value="article">Article / link</option>
+          </select>
+        </label>
+        <label>Source / tag
+          <select name="tag">
+            <option value="Personal">Personal</option>
+            <option value="LinkedIn">LinkedIn</option>
+            <option value="Reddit">Reddit</option>
+            <option value="News">News</option>
+            <option value="Photo">Photo</option>
+            <option value="Video">Video</option>
+            <option value="Saved">Saved</option>
+          </select>
+        </label>
+      </div>
+      <div class="grid-2">
+        <label>Category
+          <select name="category">
+            <option>Tech</option><option>AI</option><option>Business</option>
+            <option>World</option><option>Video</option><option>Deep Read</option>
+          </select>
+        </label>
+        <label>Source name <span class="muted">(optional)</span>
+          <input name="source" type="text" maxlength="80" placeholder="My Space">
+        </label>
+      </div>
+      <label>Link URL <span class="muted">(optional)</span>
+        <input name="url" type="url" inputmode="url" placeholder="https://…">
+      </label>
+      <label>Photo URLs <span class="muted">(optional, HTTPS, one per line, max 4)</span>
+        <textarea name="images" rows="2" placeholder="https://images.example.com/photo.jpg"></textarea>
+      </label>
+      <label>Video URL <span class="muted">(optional: YouTube link or HTTPS .mp4/.webm)</span>
+        <input name="video_url" type="url" inputmode="url" placeholder="https://youtube.com/watch?v=…">
+      </label>
+      <label class="check"><input name="pinned" type="checkbox"> Pin to top of feed</label>
+      <p id="post-msg" class="msg" role="alert"></p>
+      <div class="row-end">
+        <button type="button" class="btn ghost" id="post-cancel">Cancel</button>
+        <button type="submit" class="btn primary" id="post-submit">Publish</button>
+      </div>
+    </form>
+  </div>
+</dialog>
+
+<dialog id="edit-dialog" aria-labelledby="edit-title">
+  <form id="edit-form" class="dialog-body">
+    <h2 id="edit-title">Edit item</h2>
+    <input name="id" type="hidden">
+    <label>Title
+      <input name="title" type="text" required maxlength="300">
+    </label>
+    <label>Summary <span class="muted">(short preview line)</span>
+      <input name="summary" type="text" maxlength="300">
+    </label>
+    <label>Full body / content <span class="muted">(editable)</span>
+      <textarea name="body" rows="4" maxlength="2000"></textarea>
+    </label>
+    <label>Personal note
+      <input name="note" type="text" maxlength="300">
+    </label>
+    <div class="grid-2">
+      <label>Category
+        <select name="category">
+          <option>Tech</option><option>AI</option><option>Business</option>
+          <option>World</option><option>Video</option><option>Deep Read</option>
+        </select>
+      </label>
+      <label>Format
+        <select name="kind">
+          <option value="article">Article</option>
+          <option value="post">Social post</option>
+          <option value="photo">Photo</option>
+          <option value="video">Video</option>
+          <option value="text">Text note</option>
+        </select>
+      </label>
+    </div>
+    <div class="grid-2">
+      <label>Source name
+        <input name="source" type="text" maxlength="80">
+      </label>
+      <label>Tag
+        <select name="tag">
+          <option value="">None</option>
+          <option value="Personal">Personal</option>
+          <option value="LinkedIn">LinkedIn</option>
+          <option value="Reddit">Reddit</option>
+          <option value="News">News</option>
+          <option value="Photo">Photo</option>
+          <option value="Video">Video</option>
+          <option value="Saved">Saved</option>
+        </select>
+      </label>
+    </div>
+    <label>Link URL <span class="muted">(optional)</span>
+      <input name="url" type="url" inputmode="url">
+    </label>
+    <label>Photo URLs <span class="muted">(HTTPS, one per line, max 4)</span>
+      <textarea name="images" rows="2"></textarea>
+    </label>
+    <label>Video URL <span class="muted">(optional HTTPS .mp4 or YouTube URL)</span>
+      <input name="video_url" type="url" inputmode="url">
+    </label>
+    <label class="check"><input name="pinned" type="checkbox"> Pin to top of feed</label>
+    <p id="edit-msg" class="msg" role="alert"></p>
+    <div class="row-end">
+      <button type="button" class="btn danger ghost" id="edit-delete">Delete</button>
+      <span class="spacer"></span>
+      <button type="button" class="btn ghost" id="edit-cancel">Cancel</button>
+      <button type="submit" class="btn primary" id="edit-submit">Save changes</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="prefs-dialog" aria-labelledby="prefs-title">
+  <div class="dialog-body">
+    <div class="dialog-head">
+      <h2 id="prefs-title">Personalize your internet</h2>
+      <div class="tabs" role="tablist" aria-label="Settings tabs">
+        <button type="button" role="tab" id="ptab-taste" data-ptab="taste" aria-selected="true">Taste</button>
+        <button type="button" role="tab" id="ptab-sources" data-ptab="sources" aria-selected="false">Sources</button>
+      </div>
+    </div>
+
+    <form id="prefs-form" class="stack">
+      <label>Feed name
+        <input name="brand" type="text" maxlength="40" placeholder="My Personal Internet">
+      </label>
+      <label>Preferred topics <span class="muted">(comma-separated keywords prioritized by Groq)</span>
+        <input name="include_keywords" type="text" placeholder="ai, design, startups, india, open source">
+      </label>
+      <label>Mute keywords <span class="muted">(comma-separated — immediately hidden)</span>
+        <input name="mute_keywords" type="text" placeholder="crypto, politics, clickbait">
+      </label>
+      <label>Taste note <span class="muted">(editorial guidance for your AI curator)</span>
+        <textarea name="taste_note" rows="3" maxlength="1000" placeholder="High-signal posts, real news, deep engineering write-ups…"></textarea>
+      </label>
+      <div class="util-row">
+        <button type="button" class="btn ghost small" id="export-btn">Export JSON</button>
+        <button type="button" class="btn ghost small" id="reset-key-btn">Change drop key</button>
+      </div>
+      <p id="prefs-msg" class="msg" role="alert"></p>
+      <div class="row-end">
+        <button type="button" class="btn ghost" id="prefs-cancel">Close</button>
+        <button type="submit" class="btn primary" id="prefs-save">Save preferences</button>
+      </div>
+    </form>
+
+    <div id="sources-panel" class="stack" hidden>
+      <ul id="sources-list" class="source-list"></ul>
+      <form id="add-source-form" class="add-source">
+        <h3>Add source</h3>
+        <div class="grid-2">
+          <label>Name
+            <input name="name" type="text" required maxlength="80" placeholder="r/technology">
+          </label>
+          <label>Type
+            <select name="type" id="src-type">
+              <option value="reddit">Reddit</option>
+              <option value="news">News RSS</option>
+              <option value="rss">RSS / Blog</option>
+              <option value="youtube">YouTube</option>
+              <option value="linkedin">LinkedIn RSS</option>
+            </select>
+          </label>
+        </div>
+        <label id="src-target-label">Subreddit name
+          <input name="target" type="text" required placeholder="technology">
+        </label>
+        <label>Category
+          <select name="category">
+            <option>Tech</option><option>AI</option><option>Business</option>
+            <option>World</option><option>Video</option><option>Deep Read</option>
+          </select>
+        </label>
+        <p id="src-msg" class="msg" role="alert"></p>
+        <div class="row-end">
+          <button type="button" class="btn ghost" id="sources-close">Close</button>
+          <button type="submit" class="btn primary">Add source</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="lightbox-dialog" class="lightbox" aria-label="Image viewer">
+  <form method="dialog" class="lightbox-body">
+    <div id="lightbox-slot" class="lightbox-slot"></div>
+    <button type="submit" class="btn primary">Close</button>
   </form>
 </dialog>
 
 <dialog id="key-dialog" aria-labelledby="key-title">
   <form id="key-form" class="dialog-body">
     <h2 id="key-title">Set drop key</h2>
-    <p class="muted">Stored only on this device. Needed once to save links.</p>
+    <p class="muted">Stored only on this device. Needed once to create, edit, delete, or save settings. In local dev, check <code>.dev.vars</code> for <code>DROP_SECRET</code>.</p>
     <label>DROP_SECRET
       <input name="key" type="password" required autocomplete="off">
     </label>
     <p id="key-msg" class="msg" role="alert"></p>
     <div class="row-end">
       <button type="button" class="btn ghost" id="key-cancel">Cancel</button>
-      <button type="submit" class="btn">Save key</button>
+      <button type="submit" class="btn primary">Save key</button>
     </div>
   </form>
 </dialog>

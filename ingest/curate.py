@@ -18,10 +18,10 @@ import requests
 log = logging.getLogger("ingest.curate")
 
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
-PRIMARY_MODEL = "llama-3.3-70b-versatile"
-FALLBACK_MODEL = "llama-3.1-8b-instant"
-BATCH_SIZE = 12
-BATCH_DELAY_S = 4.0
+PRIMARY_MODEL = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b").strip() or "openai/gpt-oss-120b"
+FALLBACK_MODEL = os.environ.get("GROQ_FALLBACK_MODEL", "qwen/qwen3.8-27b").strip() or "qwen/qwen3.8-27b"
+BATCH_SIZE = 8
+BATCH_DELAY_S = 6.0
 RATE_LIMIT_BACKOFF_S = 15.0
 TRANSIENT_BACKOFF_S = 5.0
 REQUEST_TIMEOUT = 60
@@ -57,27 +57,37 @@ def load_taste_profile(path: Path) -> str:
     return text + "\n\n" + OUTPUT_CONTRACT.strip()
 
 
-def _chat(api_key: str, model: str, system: str, user: str) -> str:
+def _chat(api_key: str, model: str, system: str, user: str, *, json_mode: bool = True) -> str:
+    payload: dict[str, Any] = {
+        "model": model,
+        "temperature": 0.2,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
+    }
+    if json_mode:
+        payload["response_format"] = {"type": "json_object"}
     resp = requests.post(
         GROQ_URL,
         headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-        json={
-            "model": model,
-            "temperature": 0.2,
-            "response_format": {"type": "json_object"},
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
-        },
+        json=payload,
         timeout=REQUEST_TIMEOUT,
     )
     if resp.status_code == 429 or "rate limit" in resp.text[:400].lower():
         raise RateLimited(model)
     if resp.status_code >= 500:
         raise Transient(f"HTTP {resp.status_code}")
+    if resp.status_code == 400 and json_mode and "json_validate_failed" in resp.text:
+        log.info("retrying %s without strict json_object mode", model)
+        return _chat(api_key, model, system, user, json_mode=False)
     if resp.status_code != 200:
-        raise GroqUnavailable(f"HTTP {resp.status_code} from {model}")
+        detail = ""
+        try:
+            detail = str(resp.json().get("error", {}).get("message", ""))[:120]
+        except ValueError:
+            detail = resp.text[:120]
+        raise GroqUnavailable(f"HTTP {resp.status_code} from {model}" + (f": {detail}" if detail else ""))
     try:
         return resp.json()["choices"][0]["message"]["content"]
     except (ValueError, KeyError, IndexError) as exc:
@@ -139,8 +149,11 @@ def score_batch(api_key: str, system: str, batch: list[dict[str, Any]]) -> dict[
                 "summary": (i.get("summary") or "")[:300]} for i in batch]
     user = "Score these items:\n" + json.dumps(payload, ensure_ascii=False)
     content = _complete(api_key, system, user)
+    raw = content.strip()
+    if "{" in raw and not raw.startswith("{"):
+        raw = raw[raw.index("{"):raw.rindex("}") + 1]
     try:
-        data = json.loads(content)
+        data = json.loads(raw)
     except ValueError as exc:
         raise GroqUnavailable("model returned invalid JSON") from exc
     entries = data.get("items") if isinstance(data, dict) else None

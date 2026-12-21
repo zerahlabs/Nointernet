@@ -45,8 +45,9 @@ def normalize_base(url: str) -> str:
     base = url.strip().rstrip("/")
     if base.endswith("/api/sync"):
         base = base[: -len("/api/sync")]
-    if not base.startswith("https://"):
-        raise SystemExit("WORKER_SYNC_URL must be an https:// URL")
+    is_local = base.startswith("http://localhost") or base.startswith("http://127.0.0.1")
+    if not base.startswith("https://") and not is_local:
+        raise SystemExit("WORKER_SYNC_URL must be an https:// URL (or http://localhost for dev)")
     return base
 
 
@@ -82,12 +83,28 @@ def merge_seen(old: list[str], new: list[str]) -> list[str]:
     return out[-MAX_SEEN:]
 
 
-def load_sources() -> list[dict[str, Any]]:
+def load_sources(prefs: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    if isinstance(prefs, dict) and isinstance(prefs.get("sources"), list) and prefs["sources"]:
+        enabled = [s for s in prefs["sources"] if isinstance(s, dict) and s.get("enabled", True)]
+        if enabled:
+            return enabled
     data = json.loads((ROOT / "sources.json").read_text(encoding="utf-8"))
     sources = data.get("sources", [])
     if not sources:
         raise SystemExit("sources.json has no sources")
     return sources
+
+
+def matches_keywords(item: dict[str, Any], keywords: list[str]) -> bool:
+    if not keywords:
+        return False
+    hay = " ".join([
+        str(item.get("title") or ""),
+        str(item.get("summary") or ""),
+        str(item.get("body") or ""),
+        str(item.get("source") or ""),
+    ]).lower()
+    return any(k.lower() in hay for k in keywords if k)
 
 
 def write_step_summary(health: dict[str, dict[str, Any]], final_items: list[dict[str, Any]],
@@ -134,20 +151,33 @@ def main() -> int:
     live_items = [i for i in live["items"] if isinstance(i, dict) and i.get("id")]
     live_ids = {i["id"] for i in live_items}
     prev_meta = live.get("metadata") if isinstance(live.get("metadata"), dict) else {}
-    prev_sources = prev_meta.get("sources") if isinstance(prev_meta.get("sources"), dict) else {}
+    prefs = live.get("prefs") if isinstance(live.get("prefs"), dict) else {}
+    mute_keywords = [str(k).strip().lower() for k in (prefs.get("mute_keywords") or []) if str(k).strip()]
+    include_keywords = [str(k).strip().lower() for k in (prefs.get("include_keywords") or []) if str(k).strip()]
+    taste_note = str(prefs.get("taste_note") or "").strip()
+    if include_keywords or taste_note:
+        extra = ["\n\n## User preferences (from app settings)"]
+        if include_keywords:
+            extra.append("- Prioritize topics matching: " + ", ".join(include_keywords))
+        if taste_note:
+            extra.append(f"- User guidance: {taste_note}")
+        system_prompt = system_prompt + "\n".join(extra)
+    deleted = [s for s in prev_meta.get("deleted", []) if isinstance(s, str)]
     seen = [s for s in prev_meta.get("seen", []) if isinstance(s, str)]
-    known = set(seen) | live_ids
+    known = set(seen) | set(deleted) | live_ids
 
     # 1-2. Fetch sources with per-source health tracking.
     health: dict[str, dict[str, Any]] = {}
     candidates: dict[str, dict[str, Any]] = {}
-    for src in load_sources():
+    for src in load_sources(prefs):
         sid = src["id"]
         try:
             raw = fetch_source(src)
             if not raw:
                 raise FetchError("returned 0 items")
             for item in raw:
+                if mute_keywords and matches_keywords(item, mute_keywords):
+                    continue
                 candidates.setdefault(item["id"], item)
             health[sid] = {"name": src["name"], "status": "ok", "reason": "", "updated_at": now_iso(), "items": len(raw)}
             log.info("ok        %-26s %3d items", sid, len(raw))
@@ -170,6 +200,7 @@ def main() -> int:
     # 3. Delta-only: score only what the live feed has never seen.
     unseen = [i for i in candidates.values() if i["id"] not in known]
     unseen.sort(key=sort_key, reverse=True)
+    allow_unscored = os.environ.get("INGEST_ALLOW_UNSCORED", "").strip().lower() in ("1", "true", "yes")
     to_score = unseen[:MAX_NEW_PER_RUN]
     log.info("fetched %d unique, %d unseen, scoring %d", len(candidates), len(unseen), len(to_score))
 
@@ -180,6 +211,26 @@ def main() -> int:
     if to_score and api_key:
         kept, scored, failed = curation.curate(to_score, system_prompt, api_key)
         log.info("curated: %d kept, %d dropped, %d failed", len(kept), len(scored) - len(kept), len(failed))
+    elif unseen and allow_unscored:
+        # Local/no-Groq mode: pick balanced items across EVERY source from all unseen items.
+        per_source: dict[str, int] = {}
+        max_per_source = int(os.environ.get("INGEST_MAX_PER_SOURCE", "4"))
+        ranked = sorted(
+            unseen,
+            key=lambda it: (1 if matches_keywords(it, include_keywords) else 0, sort_key(it)),
+            reverse=True,
+        )
+        for item in ranked:
+            sid = item.get("source_id", "unknown")
+            if per_source.get(sid, 0) >= max_per_source:
+                continue
+            per_source[sid] = per_source.get(sid, 0) + 1
+            if len(item.get("summary", "")) > 240:
+                item["summary"] = item["summary"][:237].rsplit(" ", 1)[0] + "…"
+            kept.append(item)
+            scored.append(item["id"])
+        curation_note = "GROQ_API_KEY not set; loaded balanced items directly without LLM scoring"
+        log.info("direct mode: kept %d items across %d sources", len(kept), len(per_source))
     elif to_score:
         curation_note = "GROQ_API_KEY missing; new items were not scored"
         log.warning(curation_note)
@@ -196,16 +247,24 @@ def main() -> int:
         if og:
             item["thumbnail"] = og
 
-    # 5. Merge: live items (incl. carried-forward ones) + newly kept items.
+    # 5. Merge: live items (incl. carried-forward, edited, pinned) + newly kept items.
     merged: dict[str, dict[str, Any]] = {i["id"]: i for i in live_items}
+    deleted_set = set(deleted)
     for item in kept:
-        merged.setdefault(item["id"], item)
+        if item["id"] not in deleted_set:
+            merged.setdefault(item["id"], item)
 
-    # Re-read right before writing so manual drops made during this run survive.
+    # Re-read right before writing so edits/saves/deletions made during this run survive.
     try:
         fresh = fetch_live(base)
+        fresh_deleted = fresh.get("metadata", {}).get("deleted", [])
+        if isinstance(fresh_deleted, list):
+            for did in fresh_deleted:
+                if isinstance(did, str):
+                    deleted_set.add(did)
+                    merged.pop(did, None)
         for item in fresh["items"]:
-            if isinstance(item, dict) and item.get("manual") and item.get("id") and item["id"] not in merged:
+            if isinstance(item, dict) and item.get("id") and (item.get("manual") or item.get("edited") or item.get("pinned")):
                 merged[item["id"]] = item
     except (requests.RequestException, ValueError, RuntimeError) as exc:
         log.error("cannot re-read live feed before sync (%s); aborting", exc.__class__.__name__)
@@ -217,6 +276,7 @@ def main() -> int:
         "metadata": {
             "sources": health,
             "seen": merge_seen(seen, scored),
+            "deleted": list(deleted_set)[-500:],
             "last_run": {
                 "started_at": started,
                 "finished_at": now_iso(),

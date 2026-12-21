@@ -3,7 +3,7 @@
  * - Static shell: cache-first, versioned cache name; old caches removed on activate.
  * - Cross-origin requests (thumbnails, YouTube embeds) are never cached or intercepted.
  */
-const VERSION = "qi-v4";
+const VERSION = "qi-v7";
 const SHELL_CACHE = `${VERSION}-shell`;
 const FEED_CACHE = `${VERSION}-feed`;
 const SHELL = [

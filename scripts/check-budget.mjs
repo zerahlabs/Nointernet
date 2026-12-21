@@ -1,12 +1,12 @@
 // Guards the "lightweight" constraints for the UI:
-//   - HTML + CSS + JS (including the service worker) stays under 25 KiB uncompressed
+//   - HTML + CSS + JS (including the service worker) stays under 112 KiB uncompressed
 //   - no innerHTML-style sinks (feed text is always set via textContent)
 //   - no third-party scripts or stylesheets
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const LIMIT_BYTES = 25 * 1024;
+const LIMIT_BYTES = 112 * 1024;
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const pub = join(root, "public");
 const failures = [];

@@ -67,10 +67,19 @@ npm ci
 pip install -r ingest/requirements.txt
 cp .dev.vars.example .dev.vars   # local secrets, gitignored
 npm run dev                      # http://localhost:8787
+npm run ingest:local             # pulls live Reddit, News, RSS & YouTube into local dev (no Groq needed)
 npm run check                    # budget, all tests, Wrangler validation
 ```
 
-Locally the Worker uses an in-memory KV, so you can try the feed and the save flow without a Cloudflare account. To run the pipeline locally, set `WORKER_SYNC_URL`, `SYNC_SECRET` and `GROQ_API_KEY`, then run `python -m ingest.run`.
+Pass `--seed` to `python scripts/local_ingest.py --seed` to also populate default editable sources and a pinned welcome note. Locally the Worker uses a local KV store, so you can create, edit, pin, delete, search, filter, and customize sources/keywords without a Cloudflare account. When you are ready to use the full pipeline manually, set `WORKER_SYNC_URL`, `SYNC_SECRET` and (optionally) `GROQ_API_KEY`, then run `python -m ingest.run` (add `INGEST_ALLOW_UNSCORED=1` to skip Groq scoring).
+
+## Personal social & editing features
+
+- **Create posts (`+` → Write post):** Publish text notes, photo galleries (up to 4 HTTPS images with fullscreen lightbox), direct HTTPS videos or YouTube embeds, and social links with no URL required.
+- **Instant link saves (`+` → Drop link):** Paste a LinkedIn, Reddit, YouTube, or news link and it lands at the top with automatic platform tagging and YouTube lite-embed detection.
+- **Edit, pin & delete anything:** Every card has **Edit** (title, summary, full body, note, category, format, source, tag, URL, images, video, pin) and **Delete** (stays hidden across future syncs). Manual posts, edits, and pins survive automated ingest runs.
+- **Manage sources & taste (`⚙`):** Rename your feed, set preferred topic keywords, add mute keywords (instantly hidden in the UI and skipped on ingest), add/pause/remove Reddit, News RSS, blog RSS, YouTube, and LinkedIn RSS sources, and export a JSON backup.
+- **Search & filter:** Instant search bar plus filter pills for Unread, Pinned, Saved, Reddit, LinkedIn, News, Video, Photos, Text, and categories.
 
 ## Setup and deployment
 

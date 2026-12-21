@@ -204,3 +204,44 @@ test("drop surfaces a rejected key and clears it so the user can re-enter", asyn
   assert.match($("#drop-msg").textContent, /Drop key rejected/);
   assert.equal(win.localStorage.getItem("qi.dropKey"), null);
 });
+
+test("search filters items live and clear restores the feed", () => {
+  $("#search-toggle").click();
+  assert.equal($("#search-bar").hidden, false);
+  const input = $("#search-input");
+  input.value = "RAFT";
+  input.dispatchEvent(new win.Event("input", { bubbles: true }));
+  assert.deepEqual($$("#feed h2 a").map((a) => a.textContent), ["Engineering deep dive on RAFT"]);
+  $("#search-clear").click();
+  assert.equal($$("#feed > li.card").length, 3);
+  $("#search-toggle").click();
+  assert.equal($("#search-bar").hidden, true);
+});
+
+test("edit dialog sends PATCH and compose tab switches to Write post", async () => {
+  win.localStorage.setItem("qi.dropKey", "drop-key-xyz");
+  let patched = null;
+  win.fetch = async (url, init) => {
+    if (url.startsWith("/api/item/") && init.method === "PATCH") {
+      patched = { url, body: JSON.parse(init.body) };
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    }
+    return { ok: true, status: 200, json: async () => structuredClone(FEED) };
+  };
+  const card = $("#feed > li.card[data-id='1111111111111111']");
+  [...card.querySelectorAll("button")].find((b) => b.textContent === "Edit").click();
+  await tick();
+  assert.ok($("#edit-dialog").open);
+  const ef = $("#edit-form");
+  ef.elements.title.value = "Updated RAFT guide";
+  ef.dispatchEvent(new win.Event("submit", { cancelable: true, bubbles: true }));
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(patched.url, "/api/item/1111111111111111");
+  assert.equal(patched.body.title, "Updated RAFT guide");
+
+  $("#drop-open").click();
+  $("#tab-post").click();
+  assert.equal($("#post-form").hidden, false);
+  assert.equal($("#drop-form").hidden, true);
+  assert.equal($("#drop-title").textContent, "Create a post");
+});
